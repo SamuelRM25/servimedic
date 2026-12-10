@@ -983,6 +983,29 @@ unset($_SESSION['message'], $_SESSION['message_type'], $_SESSION['recibo_nuevo']
         .vis-menu a:hover { background: var(--color-bg); }
         .vis-menu a .bi-whatsapp { color: #25D366; font-size: 1.1rem; }
         .vis-menu a .bi-telephone-fill { color: var(--color-blue); font-size: 1rem; }
+        /* Acciones de compras */
+        .pc-actions { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 128px; }
+        .pc-btn, .pc-chip-pagado {
+            display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+            height: 32px; padding: 0 12px; border-radius: 8px; font-size: 0.82rem; font-weight: 600;
+            white-space: nowrap; line-height: 1;
+        }
+        .pc-btn { border: none; cursor: pointer; transition: transform .12s ease, box-shadow .12s ease, background .12s ease; }
+        .pc-abonar { background: linear-gradient(135deg, #48BB78, #2F855A); color: #fff; box-shadow: 0 2px 6px rgba(47,133,90,.25); }
+        .pc-abonar:hover { transform: translateY(-1px); box-shadow: 0 4px 10px rgba(47,133,90,.35); }
+        .pc-chip-pagado { background: #F0FFF4; color: #276749; border: 1px solid #C6F6D5; cursor: default; }
+        .pc-icons { display: flex; gap: 6px; justify-content: space-between; }
+        .pc-icon {
+            flex: 1; height: 32px; min-width: 36px; display: inline-flex; align-items: center; justify-content: center;
+            border-radius: 8px; border: 1px solid var(--color-border, #E2E8F0); background: #fff; color: #4A5568;
+            font-size: 0.95rem; cursor: pointer; transition: background .12s ease, color .12s ease, border-color .12s ease, transform .12s ease;
+        }
+        .pc-icon:hover { transform: translateY(-1px); }
+        .pc-edit:hover { background: #EBF4FF; color: #2B6CB0; border-color: #BEE3F8; }
+        .pc-receipt:hover { background: #FAF5FF; color: #6B46C1; border-color: #E9D8FD; }
+        .pc-delete { color: #E53E3E; }
+        .pc-delete:hover { background: #E53E3E; color: #fff; border-color: #E53E3E; }
+        .pc-btn:focus-visible, .pc-icon:focus-visible { outline: 2px solid #4299E1; outline-offset: 2px; }
     </style>
 </head>
 <body>
@@ -1136,24 +1159,28 @@ unset($_SESSION['message'], $_SESSION['message_type'], $_SESSION['recibo_nuevo']
                                 </span>
                             </td>
                             <td>
-                                <div class="dropdown">
-                                    <button class="btn btn-sm btn-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" onclick="event.stopPropagation()">
-                                        Acciones
+                                <?php $refJs = htmlspecialchars(json_encode((string) $ref), ENT_QUOTES); ?>
+                                <div class="pc-actions" onclick="event.stopPropagation()">
+                                    <?php if ($group['saldo'] > 0): ?>
+                                    <button type="button" class="pc-btn pc-abonar" title="Registrar abono" onclick="event.stopPropagation(); openPaymentModal(<?php echo $group['items'][0]['id_compra']; ?>, <?php echo $group['saldo']; ?>)">
+                                        <i class="bi bi-cash-coin"></i><span>Abonar</span>
                                     </button>
-                                    <ul class="dropdown-menu">
-                                        <?php if ($group['saldo'] > 0): ?>
-                                        <li><a class="dropdown-item" href="#" onclick="openPaymentModal(<?php echo $group['items'][0]['id_compra']; ?>, <?php echo $group['saldo']; ?>)">Abonar</a></li>
-                                        <?php else: ?>
-                                        <li><span class="dropdown-item-text text-muted">Pagado</span></li>
-                                        <?php endif; ?>
-                                        <li><a class="dropdown-item" href="#" onclick="event.preventDefault(); event.stopPropagation(); openEditPurchase(<?php echo htmlspecialchars(json_encode((string) $ref), ENT_QUOTES); ?>)"><i class="bi bi-pencil"></i> Editar compra</a></li>
-                                        <li><a class="dropdown-item" href="#" onclick="event.preventDefault(); event.stopPropagation(); Recibos.listar({ tipo: 'proveedor', ref: <?php echo htmlspecialchars(json_encode((string) $ref), ENT_QUOTES); ?> })"><i class="bi bi-receipt"></i> Comprobantes de pago</a></li>
+                                    <?php else: ?>
+                                    <span class="pc-chip-pagado" title="Compra pagada"><i class="bi bi-check-circle-fill"></i><span>Pagado</span></span>
+                                    <?php endif; ?>
+                                    <div class="pc-icons">
+                                        <button type="button" class="pc-icon pc-edit" title="Editar compra" onclick="event.stopPropagation(); openEditPurchase(<?php echo $refJs; ?>)">
+                                            <i class="bi bi-pencil-square"></i>
+                                        </button>
+                                        <button type="button" class="pc-icon pc-receipt" title="Comprobantes de pago (ver / imprimir)" onclick="event.stopPropagation(); Recibos.listar({ tipo: 'proveedor', ref: <?php echo $refJs; ?> })">
+                                            <i class="bi bi-receipt"></i>
+                                        </button>
                                         <?php if ($userRole === 'Administrador'): ?>
-                                        <li><hr class="dropdown-divider"></li>
-                                        <li><a class="dropdown-item text-danger" href="#" onclick="event.preventDefault(); event.stopPropagation(); eliminarCompra(<?php echo htmlspecialchars(json_encode((string) $ref), ENT_QUOTES); ?>)"><i class="bi bi-trash"></i> Eliminar compra</a></li>
+                                        <button type="button" class="pc-icon pc-delete" title="Eliminar compra" onclick="event.stopPropagation(); eliminarCompra(<?php echo $refJs; ?>)">
+                                            <i class="bi bi-trash3"></i>
+                                        </button>
                                         <?php endif; ?>
-                                        <!-- Delete All removed as requested -->
-                                    </ul>
+                                    </div>
                                 </div>
                             </td>
                         </tr>
