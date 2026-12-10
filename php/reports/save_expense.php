@@ -39,6 +39,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
           KEY `idx_tipo_movimiento` (`tipo_movimiento`),
           KEY `idx_fecha_movimiento` (`fecha_movimiento`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        require_once '../../includes/recibos.php';
+        asegurarTablaRecibos($conn); // agrega la columna "persona" (vales y recibos de caja)
 
         $tipo = ($_POST['tipo'] ?? 'Egreso') === 'Ingreso' ? 'Ingreso' : 'Egreso';
         $categoria = trim($_POST['categoria'] ?? '');
@@ -47,6 +49,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $formaPago = $_POST['forma_pago'] ?? 'Efectivo';
         $fecha = $_POST['fecha'] ?? date('Y-m-d');
         $referencia = trim($_POST['referencia'] ?? '');
+        $persona = mb_substr(trim($_POST['persona'] ?? ''), 0, 150);
 
         if (!in_array($formaPago, ['Efectivo', 'Transferencia', 'Cheque', 'Tarjeta'], true)) {
             $formaPago = 'Efectivo';
@@ -72,8 +75,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $stmt = $conn->prepare("
             INSERT INTO caja_chica (
                 id_usuario, id_sucursal, tipo_movimiento, categoria, concepto,
-                monto, forma_pago, referencia, fecha_movimiento
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                monto, forma_pago, referencia, fecha_movimiento, persona
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
         $stmt->execute([
             $_SESSION['user_id'],
@@ -85,11 +88,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $formaPago,
             $referencia !== '' ? $referencia : null,
             $fecha,
+            $persona !== '' ? $persona : null,
         ]);
+        $idMovimiento = (int) $conn->lastInsertId();
 
         echo json_encode([
             'success' => true,
             'message' => $tipo === 'Ingreso' ? 'Ingreso registrado correctamente' : 'Gasto registrado correctamente',
+            'id_movimiento' => $idMovimiento,
         ]);
 
     } catch (Exception $e) {

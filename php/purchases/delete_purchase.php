@@ -13,6 +13,7 @@
 session_start();
 require_once '../../config/database.php';
 require_once '../../includes/functions.php';
+require_once '../../includes/recibos.php';
 
 header('Content-Type: application/json');
 
@@ -39,6 +40,7 @@ try {
 
     $database = new Database();
     $conn = $database->getConnection();
+    asegurarTablaRecibos($conn); // antes de la transacción
     $conn->beginTransaction();
 
     $in = implode(',', array_fill(0, count($ids), '?'));
@@ -128,7 +130,15 @@ try {
     $stmt = $conn->prepare("SELECT COALESCE(SUM(monto), 0) FROM abonos_compras WHERE id_compra IN ($in)");
     $stmt->execute($ids);
     $abonosBorrados = (float) $stmt->fetchColumn();
+    // Comprobantes de esos pagos
+    $stmt = $conn->prepare("SELECT DISTINCT id_recibo FROM abonos_compras WHERE id_compra IN ($in) AND id_recibo IS NOT NULL");
+    $stmt->execute($ids);
+    $recibosCompra = $stmt->fetchAll(PDO::FETCH_COLUMN);
     $conn->prepare("DELETE FROM abonos_compras WHERE id_compra IN ($in)")->execute($ids);
+    if ($recibosCompra) {
+        $inR = implode(',', array_fill(0, count($recibosCompra), '?'));
+        $conn->prepare("DELETE FROM recibos WHERE id_recibo IN ($inR)")->execute($recibosCompra);
+    }
     $conn->prepare("DELETE FROM compras WHERE id_compra IN ($in)")->execute($ids);
 
     $conn->commit();

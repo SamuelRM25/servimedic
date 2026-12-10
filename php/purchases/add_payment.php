@@ -2,6 +2,7 @@
 session_start();
 require_once '../../config/database.php';
 require_once 'logger.php';
+require_once '../../includes/recibos.php';
 
 // Verificar sesión
 if (!isset($_SESSION['user_id'])) {
@@ -13,6 +14,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $database = new Database();
         $conn = $database->getConnection();
+        asegurarTablaRecibos($conn); // antes de la transacción
+        $idsAbonoNuevos = [];
         
         writeLog("Processing batch payment request", $_POST);
         
@@ -108,6 +111,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $_POST['referencia'] ?? null,
                 $_POST['observaciones'] ?? null
             ]);
+            $idsAbonoNuevos[] = (int) $conn->lastInsertId();
             
             // Actualizar el item en compras
             $stmtUpdate = $conn->prepare("
@@ -120,8 +124,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $montoRestante -= $montoAplicar;
         }
         
+        // Un solo comprobante para todo el pago (aunque se reparta entre varios productos)
+        $idReciboNuevo = $idsAbonoNuevos ? crearComprobanteProveedor($conn, $idsAbonoNuevos, (int) $_SESSION['user_id']) : null;
+
         // Commit transacción
         $conn->commit();
+        if ($idReciboNuevo) $_SESSION['recibo_nuevo'] = $idReciboNuevo;
         writeLog("Batch payment completed successfully");
         
         $_SESSION['message'] = 'Abono registrado exitosamente. Se distribuyó en ' . count($itemsPendientes) . ' items.';

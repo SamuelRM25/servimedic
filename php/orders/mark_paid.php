@@ -1,7 +1,11 @@
 <?php
+/**
+ * Marca una venta como pagada por completo (paga el saldo pendiente) y genera
+ * su recibo. Se conserva por compatibilidad; la pantalla usa register_payment.php.
+ */
 session_start();
 require_once '../../config/database.php';
-require_once '../../includes/functions.php';
+require_once '../../includes/recibos.php';
 header('Content-Type: application/json; charset=utf-8');
 
 if (!isset($_SESSION['user_id'])) {
@@ -19,47 +23,24 @@ if ($id <= 0) {
 try {
     $db = new Database();
     $conn = $db->getConnection();
-    $stmt = $conn->prepare("SELECT id_pedido, estado_pago, metodo_pago, total FROM pedidos WHERE id_pedido = ?");
+    asegurarTablaRecibos($conn);
+
+    $conn->beginTransaction();
+    $stmt = $conn->prepare("SELECT * FROM pedidos WHERE id_pedido = ? FOR UPDATE");
     $stmt->execute([$id]);
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
-    if (!$row) {
-        echo json_encode(['ok' => false, 'error' => 'Pedido no encontrado']);
-        exit;
-    }
-    if ($row['estado_pago'] === 'Pagado') {
+    if (!$row) throw new Exception('Pedido no encontrado');
+
+    $saldo = round((float) $row['total'] - totalPagadoPedido($conn, $id), 2);
+    if ($row['estado_pago'] === 'Pagado' || $saldo <= 0.009) {
+        $conn->rollBack();
         echo json_encode(['ok' => true, 'id_pedido' => $id, 'estado_pago' => 'Pagado', 'unchanged' => true]);
         exit;
     }
-
-    $conn->beginTransaction();
-
-    $upd = $conn->prepare("UPDATE pedidos SET estado_pago = 'Pagado' WHERE id_pedido = ?");
-    $upd->execute([$id]);
-
-    // Si el pedido tiene venta registrada sin forma de pago (crédito),
-    // registrar el cobro con el método del pedido para que aparezca
-    // en los reportes por método de pago.
-    $stmtV = $conn->prepare("
-        SELECT v.id_venta
-        FROM ventas v
-        WHERE v.id_pedido = ?
-        ORDER BY v.id_venta DESC LIMIT 1
-    ");
-    $stmtV->execute([$id]);
-    $idVenta = $stmtV->fetchColumn();
-    if ($idVenta) {
-        $stmtP = $conn->prepare("SELECT COUNT(*) FROM formas_pago WHERE id_venta = ?");
-        $stmtP->execute([$idVenta]);
-        if ((int)$stmtP->fetchColumn() === 0) {
-            $metodo = $row['metodo_pago'] ?: 'Efectivo';
-            $stmtIn = $conn->prepare("INSERT INTO formas_pago (id_venta, tipo_pago, monto) VALUES (?, ?, ?)");
-            $stmtIn->execute([$idVenta, formaPagoDesdeMetodo($metodo), (float)$row['total']]);
-        }
-    }
-
+    $r = registrarPagoCliente($conn, $row, $saldo, $row['metodo_pago'] ?: 'Efectivo', null, null, (int) $_SESSION['user_id']);
     $conn->commit();
 
-    echo json_encode(['ok' => true, 'id_pedido' => $id, 'estado_pago' => 'Pagado']);
+    echo json_encode(['ok' => true, 'id_pedido' => $id, 'estado_pago' => 'Pagado', 'id_recibo' => $r['id_recibo']]);
 } catch (Exception $e) {
     if (isset($conn) && $conn->inTransaction()) {
         $conn->rollBack();

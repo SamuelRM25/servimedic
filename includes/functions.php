@@ -296,6 +296,10 @@ function asegurarColumnasVisitador(PDO $conn): void {
         'visitador_nombre'      => "VARCHAR(150) NULL DEFAULT NULL",
         'visitador_telefono'    => "VARCHAR(20) NULL DEFAULT NULL",
         'visitador_actualizado' => "DATETIME NULL DEFAULT NULL",
+        // Saldo pendiente de compras hechas antes de usar el sistema
+        'saldo_anterior'             => "DECIMAL(12,2) NOT NULL DEFAULT '0.00'",
+        'saldo_anterior_nota'        => "VARCHAR(255) NULL DEFAULT NULL",
+        'saldo_anterior_actualizado' => "DATETIME NULL DEFAULT NULL",
     ]);
 }
 

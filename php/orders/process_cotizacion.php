@@ -2,6 +2,7 @@
 session_start();
 require_once '../../config/database.php';
 require_once '../../includes/functions.php';
+require_once '../../includes/recibos.php';
 
 header('Content-Type: application/json');
 
@@ -23,6 +24,7 @@ try {
     $database = new Database();
     $conn = $database->getConnection();
     asegurarColumnasDescuentoEspecial($conn);
+    asegurarTablaRecibos($conn);
 
     $stmt = $conn->prepare("SELECT * FROM pedidos WHERE id_pedido = ?");
     $stmt->execute([$idPedido]);
@@ -153,17 +155,21 @@ try {
         ]);
     }
 
-    // La forma de pago solo se registra si el cobro ya se realizó (contado).
-    if (!$esCredito) {
-        $stmtFormaPago = $conn->prepare("
-            INSERT INTO formas_pago (id_venta, tipo_pago, monto)
-            VALUES (?, ?, ?)
-        ");
-        $stmtFormaPago->execute([$idVenta, formaPagoDesdeMetodo($metodoPago), $neto]);
-    }
-
     $stmt = $conn->prepare("UPDATE pedidos SET id_venta = ? WHERE id_pedido = ?");
     $stmt->execute([$idVenta, $idPedido]);
+
+    // Venta al contado: el cobro ya se realizó → se registra el pago con su recibo
+    // (también queda en formas_pago para los reportes por método).
+    $idRecibo = null;
+    if (!$esCredito) {
+        $stmt = $conn->prepare("SELECT * FROM pedidos WHERE id_pedido = ?");
+        $stmt->execute([$idPedido]);
+        $pedidoAct = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($neto > 0.009) {
+            $rp = registrarPagoCliente($conn, $pedidoAct, $neto, $metodoPago, null, null, (int) $_SESSION['user_id']);
+            $idRecibo = $rp['id_recibo'];
+        }
+    }
 
     $conn->commit();
 
@@ -177,7 +183,8 @@ try {
         'descuento' => $desc['descuento'],
         'desglose' => $desc['desglose'],
         'descuento_especial' => $esp['monto'],
-        'total' => $neto
+        'total' => $neto,
+        'id_recibo' => $idRecibo
     ]);
 
 } catch (Exception $e) {

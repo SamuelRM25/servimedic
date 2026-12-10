@@ -2,6 +2,7 @@
 session_start();
 require_once '../../config/database.php';
 require_once '../../includes/functions.php';
+require_once '../../includes/recibos.php';
 
 // Verificar sesión
 if (!isset($_SESSION['user_id'])) {
@@ -14,6 +15,15 @@ try {
     $conn = $database->getConnection();
 
     $esAdmin = (($_SESSION['rol'] ?? '') === 'Administrador');
+
+    // Recibos de pago (la tabla se crea sola la primera vez)
+    $pagadoPorPedido = [];
+    try {
+        asegurarTablaRecibos($conn);
+        foreach ($conn->query("SELECT id_pedido, SUM(monto) AS pagado, COUNT(*) AS n FROM recibos WHERE tipo = 'Cliente' GROUP BY id_pedido")->fetchAll(PDO::FETCH_ASSOC) as $rp) {
+            $pagadoPorPedido[(int) $rp['id_pedido']] = ['pagado' => (float) $rp['pagado'], 'n' => (int) $rp['n']];
+        }
+    } catch (Exception $e) { error_log('Recibos: ' . $e->getMessage()); }
 
     // Columnas del descuento especial (se crean solas si aún no existen)
     try { asegurarColumnasDescuentoEspecial($conn); } catch (Exception $e) { error_log('Descuento especial: ' . $e->getMessage()); }
@@ -69,6 +79,10 @@ try {
     $mesesDisponibles = [];
     foreach ($pedidos as &$pedRef) {
         $pedRef['mes'] = fechaGT($pedRef['fecha_pedido'], 'Y-m') ?: '0000-00';
+        $pp = $pagadoPorPedido[(int) $pedRef['id_pedido']] ?? ['pagado' => 0.0, 'n' => 0];
+        $pedRef['pagado'] = round($pp['pagado'], 2);
+        $pedRef['num_recibos'] = $pp['n'];
+        $pedRef['saldo'] = $pedRef['estado_pago'] === 'Pagado' ? 0.0 : max(0, round((float) $pedRef['total'] - $pp['pagado'], 2));
         $mesesDisponibles[$pedRef['mes']] = true;
     }
     unset($pedRef);
@@ -301,6 +315,9 @@ try {
             background: rgba(0, 0, 0, 0.1); padding: 0.05rem 0.5rem; border-radius: 999px; font-size: 0.75rem;
         }
         .chip-filter.active .chip-count { background: rgba(255, 255, 255, 0.25); }
+        .chip-filter.chip-cod { border-color: #90CDF4; background: #EBF8FF; color: #2A4365; }
+        .chip-filter.chip-cod:hover { background: #BEE3F8; }
+        .chip-filter.chip-cod.active { background: #3182CE; border-color: #3182CE; color: #fff; }
         .filters-hint { font-size: 0.8rem; color: var(--color-text-light); margin-left: auto; }
         tr.month-sep td {
             background: linear-gradient(90deg, #EBF8FF, #F7FAFC);
@@ -382,6 +399,21 @@ try {
 
         .badge-pagado { background: #C6F6D5; color: #22543D; }
         .badge-pendiente-credito { background: #FEFCBF; color: #744210; }
+        .saldo-info { display: block; margin-top: 4px; font-size: 0.72rem; color: var(--color-text-light); line-height: 1.3; }
+        .saldo-info strong { color: var(--color-danger); }
+        .act-recibo { position: relative; }
+        .act-count {
+            position: absolute; top: -5px; right: -5px; min-width: 16px; height: 16px; padding: 0 4px;
+            border-radius: 999px; background: #16A34A; color: #fff; font-size: 0.62rem; font-weight: 700;
+            display: inline-flex; align-items: center; justify-content: center;
+        }
+        .pago-resumen { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; margin-bottom: 1rem; }
+        .pago-resumen div { background: var(--color-bg); border-radius: 10px; padding: .6rem .75rem; }
+        .pago-resumen span { display: block; font-size: .7rem; text-transform: uppercase; color: var(--color-text-light); }
+        .pago-resumen strong { font-size: 1rem; }
+        .pago-rapido { display: flex; gap: .4rem; margin-top: .4rem; flex-wrap: wrap; }
+        .pago-rapido button { border: 1px solid var(--color-border); background: var(--color-white); border-radius: 999px; padding: .2rem .7rem; font-size: .78rem; cursor: pointer; font-family: inherit; }
+        .pago-rapido button:hover { border-color: var(--color-blue); color: var(--color-blue); }
 
         .text-negative {
             color: var(--color-success);
@@ -999,6 +1031,10 @@ try {
                 <i class="bi bi-hourglass-split"></i> Pendiente Crédito
                 <span class="chip-count" id="filtroCreditoCount">0</span>
             </button>
+            <button type="button" class="chip-filter chip-cod" id="filtroCOD" onclick="toggleFiltroCOD()" title="Ventas contra entrega (COD) que aún no se han cobrado">
+                <i class="bi bi-truck"></i> Pendiente COD
+                <span class="chip-count" id="filtroCODCount">0</span>
+            </button>
             <span class="filters-hint" id="filtrosHint"></span>
         </div>
 
@@ -1027,7 +1063,7 @@ try {
                         <?php if ($p['mes'] !== $mesPrevio): $mesPrevio = $p['mes']; ?>
                         <tr class="month-sep" data-mes="<?php echo $p['mes']; ?>"><td colspan="9"><i class="bi bi-calendar3"></i> <?php echo $nombreMes($p['mes']); ?><span class="month-sep-meta"></span></td></tr>
                         <?php endif; ?>
-                        <tr class="doc-row" data-mes="<?php echo $p['mes']; ?>" data-pago="<?php echo htmlspecialchars($p['estado_pago']); ?>" data-total="<?php echo (float) $p['total']; ?>">
+                        <tr class="doc-row" data-mes="<?php echo $p['mes']; ?>" data-pago="<?php echo htmlspecialchars($p['estado_pago']); ?>" data-metodo="<?php echo htmlspecialchars($p['metodo_pago'] ?? ''); ?>" data-total="<?php echo (float) $p['total']; ?>">
                             <td><strong><?php echo htmlspecialchars($p['cotizacion_numero'] ?: ('COT-' . $p['id_pedido'])); ?></strong></td>
                             <td><?php echo fechaGT($p['fecha_pedido']); ?></td>
                             <td><strong><?php echo htmlspecialchars($p['cliente_nombre']); ?></strong></td>
@@ -1109,7 +1145,7 @@ try {
                         <?php if ($p['mes'] !== $mesPrevio): $mesPrevio = $p['mes']; ?>
                         <tr class="month-sep" data-mes="<?php echo $p['mes']; ?>"><td colspan="13"><i class="bi bi-calendar3"></i> <?php echo $nombreMes($p['mes']); ?><span class="month-sep-meta"></span></td></tr>
                         <?php endif; ?>
-                        <tr class="doc-row" data-mes="<?php echo $p['mes']; ?>" data-pago="<?php echo htmlspecialchars($p['estado_pago']); ?>" data-total="<?php echo (float) $p['total']; ?>">
+                        <tr class="doc-row" data-mes="<?php echo $p['mes']; ?>" data-pago="<?php echo htmlspecialchars($p['estado_pago']); ?>" data-metodo="<?php echo htmlspecialchars($p['metodo_pago'] ?? ''); ?>" data-total="<?php echo (float) $p['total']; ?>">
                             <td>
                                 <?php if ($p['es_cotizacion']): ?>
                                     <span title="Venta procesada desde cotización"><?php echo htmlspecialchars($p['cotizacion_numero'] ?: 'COT-'.$p['id_pedido']); ?></span>
@@ -1152,13 +1188,20 @@ try {
                             </td>
                             <td>
                                 <?php if ($p['estado_pago'] === 'Pagado'): ?>
-                                    <span class="badge badge-pagado"><?php echo $p['estado_pago']; ?></span>
+                                    <button type="button" class="badge badge-pagado" style="border:none; cursor:pointer; font-size:inherit;"
+                                            onclick="Recibos.listar({ tipo: 'cliente', id_pedido: <?php echo (int)$p['id_pedido']; ?> }, { directo: true })"
+                                            title="Ver recibo de pago">
+                                        <i class="bi bi-receipt"></i> <?php echo $p['estado_pago']; ?>
+                                    </button>
                                 <?php else: ?>
                                     <button class="badge badge-pendiente-credito estado-pago-btn" style="border:none; cursor:pointer; font-size:inherit;"
-                                            onclick="marcarPagado(<?php echo (int)$p['id_pedido']; ?>, this)"
-                                            title="Clic para marcar como Pagado">
-                                        <i class="bi bi-circle"></i> <?php echo $p['estado_pago']; ?>
+                                            onclick="abrirPago(<?php echo (int)$p['id_pedido']; ?>)"
+                                            title="Registrar pago (total o abono) y generar recibo">
+                                        <i class="bi bi-cash-coin"></i> <?php echo $p['estado_pago']; ?>
                                     </button>
+                                    <?php if ($p['pagado'] > 0): ?>
+                                    <span class="saldo-info">Abonado Q<?php echo number_format($p['pagado'], 2); ?><br>Saldo <strong>Q<?php echo number_format($p['saldo'], 2); ?></strong></span>
+                                    <?php endif; ?>
                                 <?php endif; ?>
                             </td>
                             <td>
@@ -1178,6 +1221,9 @@ try {
                                 <div class="action-group">
                                     <button class="act-btn" title="PDF / Imprimir / WhatsApp" onclick="openSalePdfModal(<?php echo (int)$p['id_pedido']; ?>)">
                                         <i class="bi bi-file-earmark-pdf"></i>
+                                    </button>
+                                    <button class="act-btn act-recibo" title="Recibos de pago" onclick="verRecibos(<?php echo (int)$p['id_pedido']; ?>)">
+                                        <i class="bi bi-receipt"></i><?php if ($p['num_recibos'] > 0): ?><span class="act-count"><?php echo (int) $p['num_recibos']; ?></span><?php endif; ?>
                                     </button>
                                     <button class="act-btn" title="Imprimir ticket" onclick='printOrderTicket(<?php echo json_encode($p); ?>)'>
                                         <i class="bi bi-printer"></i>
@@ -1226,7 +1272,7 @@ try {
                         <?php if ($p['mes'] !== $mesPrevio): $mesPrevio = $p['mes']; ?>
                         <tr class="month-sep" data-mes="<?php echo $p['mes']; ?>"><td colspan="8"><i class="bi bi-calendar3"></i> <?php echo $nombreMes($p['mes']); ?><span class="month-sep-meta"></span></td></tr>
                         <?php endif; ?>
-                        <tr class="doc-row" data-mes="<?php echo $p['mes']; ?>" data-pago="<?php echo htmlspecialchars($p['estado_pago']); ?>" data-total="<?php echo (float) $p['total']; ?>">
+                        <tr class="doc-row" data-mes="<?php echo $p['mes']; ?>" data-pago="<?php echo htmlspecialchars($p['estado_pago']); ?>" data-metodo="<?php echo htmlspecialchars($p['metodo_pago'] ?? ''); ?>" data-total="<?php echo (float) $p['total']; ?>">
                             <td><?php echo $p['es_cotizacion'] ? htmlspecialchars($p['cotizacion_numero'] ?: ('COT-' . $p['id_pedido'])) : $p['id_pedido']; ?></td>
                             <td>
                                 <span class="badge <?php echo $p['es_cotizacion'] ? 'badge-cotizacion' : 'badge-nota'; ?>">
@@ -1505,6 +1551,65 @@ try {
         </div>
     </div>
 
+    <!-- Registrar pago de cliente (total o abono) -->
+    <div class="modal-overlay" id="pagoModal">
+        <div class="modal modal-sm">
+            <div class="modal-header">
+                <h2 class="modal-title">Registrar Pago</h2>
+                <button class="modal-close" onclick="closeModal('pagoModal')"><i class="bi bi-x-lg"></i></button>
+            </div>
+            <div class="modal-body">
+                <div class="proc-info" id="pagoInfo"></div>
+                <div class="pago-resumen">
+                    <div><span>Total</span><strong id="pagoTotal">Q0.00</strong></div>
+                    <div><span>Pagado</span><strong id="pagoPagado" style="color: var(--color-success);">Q0.00</strong></div>
+                    <div><span>Saldo</span><strong id="pagoSaldo" style="color: var(--color-danger);">Q0.00</strong></div>
+                </div>
+                <form id="pagoForm" onsubmit="guardarPago(event)">
+                    <input type="hidden" id="pago_id_pedido">
+                    <div class="form-group">
+                        <label class="form-label">Monto a pagar *</label>
+                        <input type="number" id="pago_monto" class="form-control" min="0.01" step="0.01" required>
+                        <div class="pago-rapido">
+                            <button type="button" onclick="setMontoPago(1)">Todo el saldo</button>
+                            <button type="button" onclick="setMontoPago(0.5)">La mitad</button>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label">Forma de pago *</label>
+                            <select id="pago_forma" class="form-control">
+                                <option value="Efectivo">Efectivo</option>
+                                <option value="Transferencia">Transferencia</option>
+                                <option value="Depósito">Depósito</option>
+                                <option value="Tarjeta">Tarjeta</option>
+                                <option value="Cheque">Cheque</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">Fecha del pago *</label>
+                            <input type="date" id="pago_fecha" class="form-control" required>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">No. de boleta / transferencia</label>
+                        <input type="text" id="pago_referencia" class="form-control" maxlength="100" placeholder="Opcional">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Observaciones</label>
+                        <input type="text" id="pago_obs" class="form-control" maxlength="255" placeholder="Opcional">
+                    </div>
+                </form>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('pagoModal')">Cancelar</button>
+                <button class="btn btn-primary" type="submit" form="pagoForm" id="pagoSubmitBtn">
+                    <i class="bi bi-receipt"></i> Registrar y generar recibo
+                </button>
+            </div>
+        </div>
+    </div>
+
     <!-- Send Cotización Modal -->
     <div class="modal-overlay" id="sendModal">
         <div class="modal modal-sm">
@@ -1732,6 +1837,7 @@ try {
     <script src="../../assets/js/ticket_printer.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="../../assets/js/cotizacion_pdf.js?v=<?= $pdf_assets_version ?>"></script>
+    <script src="../../assets/js/recibos.js?v=<?= @filemtime(__DIR__ . '/../../assets/js/recibos.js') ?: '1' ?>"></script>
     <script>
         const inventario = <?php echo json_encode($inventario); ?>;
         const pedidosData = <?php echo json_encode($pedidos); ?>;
@@ -1797,6 +1903,10 @@ try {
         // ============ Filtros por mes y pendientes de crédito ============
         // (var / function para que existan aunque switchTab se llame antes de esta sección)
         var filtroCredito = false;
+        var filtroCOD = false;
+        // Venta contra entrega (COD) que aún no se ha cobrado
+        function esPendCOD(p) { return p.metodo_pago === 'COD' && p.estado_pago !== 'Pagado'; }
+        function porCobrar(p) { return p.saldo !== undefined && p.saldo !== null ? parseFloat(p.saldo) : parseFloat(p.total); }
 
         function nombreMesJs(ym) {
             const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
@@ -1813,12 +1923,22 @@ try {
             const mes = document.getElementById('filtroMes').value;
             return (tabsData[tab] || []).filter(p =>
                 (!mes || p.mes === mes) &&
-                (ignorarCredito || !filtroCredito || p.estado_pago === 'Pendiente Crédito')
+                (ignorarCredito || !filtroCredito || p.estado_pago === 'Pendiente Crédito') &&
+                (ignorarCredito || !filtroCOD || esPendCOD(p))
             );
+        }
+
+        function toggleFiltroCOD() {
+            filtroCOD = !filtroCOD;
+            if (filtroCOD) filtroCredito = false;
+            // Los pendientes COD están en la pestaña Ventas
+            if (filtroCOD && currentTab !== 'ventas') switchTab('ventas');
+            else aplicarFiltros();
         }
 
         function toggleFiltroCredito() {
             filtroCredito = !filtroCredito;
+            if (filtroCredito) filtroCOD = false;
             // Los pendientes de crédito están en la pestaña Ventas
             if (filtroCredito && currentTab !== 'ventas') switchTab('ventas');
             else aplicarFiltros();
@@ -1827,16 +1947,21 @@ try {
         function aplicarFiltros() {
             const mes = document.getElementById('filtroMes').value;
             const credito = filtroCredito && currentTab === 'ventas';
+            const cod = filtroCOD && currentTab === 'ventas';
             document.getElementById('filtroCredito').classList.toggle('active', filtroCredito);
-            try { sessionStorage.setItem('pedidosFiltros', JSON.stringify({ mes: mes, credito: filtroCredito, tab: currentTab })); } catch (e) {}
+            document.getElementById('filtroCOD').classList.toggle('active', filtroCOD);
+            try { sessionStorage.setItem('pedidosFiltros', JSON.stringify({ mes: mes, credito: filtroCredito, cod: filtroCOD, tab: currentTab })); } catch (e) {}
 
             ['cotizaciones', 'ventas', 'cancelados'].forEach(tab => {
                 const panel = document.getElementById('panel-' + tab);
                 const tbody = panel.querySelector('tbody');
                 const aplicaCredito = filtroCredito && tab === 'ventas';
+                const aplicaCOD = filtroCOD && tab === 'ventas';
                 const porMes = {};
                 tbody.querySelectorAll('tr.doc-row').forEach(tr => {
-                    const ok = (!mes || tr.dataset.mes === mes) && (!aplicaCredito || tr.dataset.pago === 'Pendiente Crédito');
+                    const ok = (!mes || tr.dataset.mes === mes)
+                        && (!aplicaCredito || tr.dataset.pago === 'Pendiente Crédito')
+                        && (!aplicaCOD || (tr.dataset.metodo === 'COD' && tr.dataset.pago !== 'Pagado'));
                     tr.style.display = ok ? '' : 'none';
                     if (ok) {
                         const g = porMes[tr.dataset.mes] || (porMes[tr.dataset.mes] = { n: 0, total: 0 });
@@ -1863,7 +1988,9 @@ try {
                     }
                     vacio.firstElementChild.textContent = aplicaCredito
                         ? `No hay ventas pendientes de crédito${mes ? ' en ' + nombreMesJs(mes) : ''}`
-                        : `No hay documentos en ${nombreMesJs(mes)}`;
+                        : aplicaCOD
+                            ? `No hay ventas COD pendientes de cobro${mes ? ' en ' + nombreMesJs(mes) : ''}`
+                            : `No hay documentos en ${nombreMesJs(mes)}`;
                     vacio.style.display = '';
                 } else if (vacio) {
                     vacio.style.display = 'none';
@@ -1876,9 +2003,12 @@ try {
             // Chip: cuántas ventas a crédito pendientes hay en el mes elegido
             document.getElementById('filtroCreditoCount').textContent =
                 filtrarLista('ventas', true).filter(p => p.estado_pago === 'Pendiente Crédito').length;
+            document.getElementById('filtroCODCount').textContent =
+                filtrarLista('ventas', true).filter(esPendCOD).length;
+            const extra = credito ? ' · solo pendientes de crédito' : (cod ? ' · solo COD pendientes de cobro' : '');
             document.getElementById('filtrosHint').textContent = mes
-                ? 'Mostrando ' + nombreMesJs(mes) + (credito ? ' · solo pendientes de crédito' : '')
-                : (credito ? 'Mostrando todos los meses · solo pendientes de crédito' : 'Mostrando todos los meses, divididos por mes');
+                ? 'Mostrando ' + nombreMesJs(mes) + extra
+                : (extra ? 'Mostrando todos los meses' + extra : 'Mostrando todos los meses, divididos por mes');
             updateStats(currentTab);
         }
 
@@ -1894,14 +2024,16 @@ try {
                 document.getElementById('statLabel3').textContent = 'Pendientes';
                 document.getElementById('statValue3').textContent = list.filter(p => p.estado_pedido === 'Pendiente').length;
             } else if (tab === 'ventas') {
-                const pendCred = filtrarLista('ventas', true).filter(p => p.estado_pago === 'Pendiente Crédito');
-                const montoPend = pendCred.reduce((s, p) => s + parseFloat(p.total), 0);
-                document.getElementById('statLabel1').textContent = (filtroCredito ? 'Ventas Pendientes de Crédito' : 'Total Ventas') + sufijoMes;
+                const pendientes = filtrarLista('ventas', true).filter(filtroCOD ? esPendCOD : (p => p.estado_pago === 'Pendiente Crédito'));
+                const montoPend = pendientes.reduce((s, p) => s + porCobrar(p), 0);
+                const montoFiltro = (filtroCredito || filtroCOD) ? list.reduce((s, p) => s + porCobrar(p), 0) : monto;
+                document.getElementById('statLabel1').textContent =
+                    (filtroCredito ? 'Ventas Pendientes de Crédito' : filtroCOD ? 'Ventas COD Pendientes' : 'Total Ventas') + sufijoMes;
                 document.getElementById('statValue1').textContent = list.length;
-                document.getElementById('statLabel2').textContent = (filtroCredito ? 'Monto Pendiente de Cobro' : 'Monto Total Ventas') + sufijoMes;
-                document.getElementById('statValue2').textContent = fmtQ2(monto);
-                document.getElementById('statLabel3').textContent = 'Por cobrar (Pendiente Crédito)' + sufijoMes;
-                document.getElementById('statValue3').textContent = fmtQ2(montoPend) + ' · ' + pendCred.length;
+                document.getElementById('statLabel2').textContent = ((filtroCredito || filtroCOD) ? 'Monto Pendiente de Cobro' : 'Monto Total Ventas') + sufijoMes;
+                document.getElementById('statValue2').textContent = fmtQ2(montoFiltro);
+                document.getElementById('statLabel3').textContent = (filtroCOD ? 'Por cobrar (Pendiente COD)' : 'Por cobrar (Pendiente Crédito)') + sufijoMes;
+                document.getElementById('statValue3').textContent = fmtQ2(montoPend) + ' · ' + pendientes.length;
             } else {
                 document.getElementById('statLabel1').textContent = 'Total Cancelados' + sufijoMes;
                 document.getElementById('statValue1').textContent = list.length;
@@ -2584,7 +2716,8 @@ try {
                     openGuiaModal(
                         '<strong>Venta procesada' + (p && p.cotizacion_numero ? ' — ' + escapeHtml(p.cotizacion_numero) : '') + '</strong><br>' +
                         'Total cobrado: Q' + parseFloat(result.total).toFixed(2) +
-                        ' | Descuento (Reportes): Q' + parseFloat(result.descuento).toFixed(2),
+                        ' | Descuento (Reportes): Q' + parseFloat(result.descuento).toFixed(2) +
+                        (result.id_recibo ? '<br><a href="#" onclick="Recibos.abrir(' + parseInt(result.id_recibo) + '); return false;" style="font-weight:600;"><i class="bi bi-receipt"></i> Ver recibo de pago</a>' : ''),
                         true
                     );
                 } else {
@@ -2597,36 +2730,80 @@ try {
             }
         }
 
-        // ============ Marcar pedido como Pagado ============
-        async function marcarPagado(id, btn) {
-            const ok = await uiConfirm('¿Marcar este pedido como Pagado?', {
-                title: 'Confirmar pago',
-                confirmText: 'Sí, marcar pagado',
-                danger: false
-            });
-            if (!ok) return;
-            const orig = btn.innerHTML;
-            btn.disabled = true;
-            btn.innerHTML = '<i class="bi bi-hourglass-split"></i> ...';
+        // ============ Pagos de clientes (total o abono) con recibo ============
+        const fmtQp = n => 'Q' + (Math.round((parseFloat(n) || 0) * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+        function abrirPago(id) {
+            const p = pedidosData.find(x => x.id_pedido == id);
+            if (!p) return;
+            const total = parseFloat(p.total) || 0;
+            const pagado = parseFloat(p.pagado) || 0;
+            const saldo = Math.max(0, Math.round((total - pagado) * 100) / 100);
+            document.getElementById('pago_id_pedido').value = id;
+            document.getElementById('pagoInfo').innerHTML =
+                '<strong>' + escapeHtml(p.cliente_nombre || '') + '</strong><br>' +
+                escapeHtml([p.numero_venta, p.cotizacion_numero].filter(Boolean).join(' / ') || ('Pedido #' + p.id_pedido));
+            document.getElementById('pagoTotal').textContent = fmtQp(total);
+            document.getElementById('pagoPagado').textContent = fmtQp(pagado);
+            document.getElementById('pagoSaldo').textContent = fmtQp(saldo);
+            const monto = document.getElementById('pago_monto');
+            monto.value = saldo.toFixed(2);
+            monto.max = saldo.toFixed(2);
+            monto.dataset.saldo = saldo;
+            const mapa = { Efectivo: 'Efectivo', Transferencia: 'Transferencia', Tarjeta: 'Tarjeta', COD: 'Efectivo' };
+            document.getElementById('pago_forma').value = mapa[p.metodo_pago] || 'Efectivo';
+            const hoy = new Date();
+            document.getElementById('pago_fecha').value = hoy.getFullYear() + '-' + String(hoy.getMonth() + 1).padStart(2, '0') + '-' + String(hoy.getDate()).padStart(2, '0');
+            document.getElementById('pago_referencia').value = '';
+            document.getElementById('pago_obs').value = '';
+            document.getElementById('pagoModal').classList.add('show');
+            setTimeout(() => monto.select(), 50);
+        }
+
+        function setMontoPago(f) {
+            const m = document.getElementById('pago_monto');
+            m.value = (Math.round(parseFloat(m.dataset.saldo || 0) * f * 100) / 100).toFixed(2);
+        }
+
+        async function guardarPago(e) {
+            e.preventDefault();
+            const id = parseInt(document.getElementById('pago_id_pedido').value);
+            const monto = parseFloat(document.getElementById('pago_monto').value) || 0;
+            const saldo = parseFloat(document.getElementById('pago_monto').dataset.saldo) || 0;
+            if (monto <= 0) { uiToast('Escribe el monto del pago', 'warning'); return; }
+            if (monto > saldo + 0.009) { uiToast('El monto es mayor que el saldo pendiente (' + fmtQp(saldo) + ')', 'warning'); return; }
             try {
-                const fd = new FormData();
-                fd.append('id_pedido', id);
-                const res = await fetch('mark_paid.php', { method: 'POST', body: fd });
-                const data = await res.json();
-                if (data.ok) {
-                    uiToast('Pedido marcado como Pagado', 'success');
-                    setTimeout(() => location.reload(), 700);
-                } else {
-                    uiToast('Error: ' + (data.error || 'desconocido'), 'error', 5000);
-                    btn.disabled = false;
-                    btn.innerHTML = orig;
-                }
-            } catch (e) {
-                uiToast('Error de red: ' + e.message, 'error', 5000);
-                btn.disabled = false;
-                btn.innerHTML = orig;
+                const res = await fetch('register_payment.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        id_pedido: id,
+                        monto: monto,
+                        forma_pago: document.getElementById('pago_forma').value,
+                        fecha: document.getElementById('pago_fecha').value,
+                        referencia: document.getElementById('pago_referencia').value.trim(),
+                        observaciones: document.getElementById('pago_obs').value.trim()
+                    })
+                });
+                const r = await res.json();
+                if (!r.success) { uiToast('Error: ' + r.message, 'error', 6000); return; }
+                closeModal('pagoModal');
+                uiToast(r.message, 'success');
+                try { sessionStorage.setItem('pendingTab', 'ventas'); } catch (err) {}
+                // Mostrar el recibo listo para imprimir o enviar; al cerrarlo se actualiza la lista
+                Recibos.abrir(r.id_recibo, { onClose: () => location.reload() });
+            } catch (err) {
+                console.error(err);
+                uiToast('No se pudo registrar el pago', 'error', 5000);
             }
         }
+
+        function verRecibos(id) {
+            Recibos.listar({ tipo: 'cliente', id_pedido: id }, { onPagar: () => abrirPago(id) });
+        }
+
+        // Compatibilidad: el antiguo "Marcar pagado" ahora abre el registro de pago
+        function marcarPagado(id) { abrirPago(id); }
 
         // ============ Cancelar cotización ============
         async function cancelarCotizacion(id) {
@@ -2918,6 +3095,7 @@ try {
                     const sel = document.getElementById('filtroMes');
                     if (f.mes === '' || [...sel.options].some(o => o.value === f.mes)) sel.value = f.mes;
                     filtroCredito = !!f.credito;
+                    filtroCOD = !filtroCredito && !!f.cod;
                     // volver a la pestaña donde estaba (salvo que ya se haya elegido una al procesar)
                     if (f.tab && tabsData[f.tab] && currentTab === 'cotizaciones') {
                         switchTab(f.tab);

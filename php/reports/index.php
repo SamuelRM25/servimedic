@@ -313,6 +313,7 @@ function calcularCajaChica(PDO $conn, ?string $fi, ?string $ff): array
     // --- Ventas (cobradas y por cobrar) ---
     $sqlVentas = "
         SELECT v.id_venta, v.numero_venta, v.cliente_nombre, v.fecha_venta, v.total,
+               MAX(p.id_pedido) as id_pedido,
                MAX(p.metodo_pago) as metodo_pago,
                MAX(p.estado_pago) as estado_pago,
                MAX(p.transportista) as transportista,
@@ -330,10 +331,42 @@ function calcularCajaChica(PDO $conn, ?string $fi, ?string $ff): array
     $stmtV = $conn->prepare($sqlVentas);
     $stmtV->execute($paramsVentas);
 
+    // Abonos de clientes (recibos de pagos parciales de ventas aún no pagadas por completo)
+    $stmtAbonosCli = null;
+    try {
+        $stmtAbonosCli = $conn->prepare("SELECT * FROM recibos WHERE tipo = 'Cliente' AND id_pedido = ? ORDER BY fecha_pago, id_recibo");
+    } catch (Exception $e) { $stmtAbonosCli = null; }
+
     foreach ($stmtV->fetchAll(PDO::FETCH_ASSOC) as $v) {
         $total = (float) $v['total'];
         if (($v['estado_pago'] ?? '') !== 'Pagado') {
-            $porCobrar += $total;
+            // Venta con abonos: lo abonado es ingreso (en la fecha de cada pago) y solo el saldo queda por cobrar
+            $abonado = 0.0;
+            if ($stmtAbonosCli && !empty($v['id_pedido'])) {
+                try {
+                    $stmtAbonosCli->execute([$v['id_pedido']]);
+                    foreach ($stmtAbonosCli->fetchAll(PDO::FETCH_ASSOC) as $ab) {
+                        $abonado += (float) $ab['monto'];
+                        if ($fiDate && $ffDate && ($ab['fecha_pago'] < $fiDate || $ab['fecha_pago'] > $ffDate)) continue;
+                        $m = (float) $ab['monto'];
+                        $f = $ab['forma_pago'];
+                        $ingresosVentas += $m;
+                        if ($f === 'Tarjeta') $ventasTarjeta += $m;
+                        elseif ($f === 'Transferencia' || $f === 'Depósito') $ventasTransferencia += $m;
+                        else $ventasEfectivo += $m;
+                        $mov[] = [
+                            'fecha_sort' => $ab['fecha_pago'] . ' 12:00:00',
+                            'fecha_txt'  => date('d/m/Y', strtotime($ab['fecha_pago'])),
+                            'tipo'       => 'Ingreso',
+                            'categoria'  => 'Abono de cliente',
+                            'recibo_id'  => (int) $ab['id_recibo'],
+                            'concepto'   => $ab['numero_recibo'] . ' — ' . ($v['cliente_nombre'] ?: 'Cliente') . ' (' . (!empty($v['numero_venta']) ? $v['numero_venta'] : '#' . $v['id_venta']) . ')',
+                            'monto'      => $m,
+                        ];
+                    }
+                } catch (Exception $e) { /* sin tabla de recibos */ }
+            }
+            $porCobrar += max(0, $total - $abonado);
             continue;
         }
 
@@ -366,6 +399,7 @@ function calcularCajaChica(PDO $conn, ?string $fi, ?string $ff): array
             'categoria'  => 'Venta ' . $metodo,
             'concepto'   => $doc . ' — ' . ($v['cliente_nombre'] ?: 'Cliente'),
             'monto'      => $total,
+            'recibo'     => !empty($v['id_pedido']) ? ['tipo' => 'cliente', 'id_pedido' => (int) $v['id_pedido']] : null,
         ];
 
         // Comisión tarjeta: dinero que se paga a la procesadora/banco
@@ -405,7 +439,7 @@ function calcularCajaChica(PDO $conn, ?string $fi, ?string $ff): array
     // --- Abonos a proveedores ---
     $sqlAbonos = "
         SELECT a.monto, a.fecha_abono, a.forma_pago, a.referencia,
-               c.casa_farmaceutica
+               c.casa_farmaceutica, c.proveedor, c.codigo_referencia, c.id_compra
         FROM abonos_compras a
         JOIN compras c ON a.id_compra = c.id_compra
     ";
@@ -421,16 +455,18 @@ function calcularCajaChica(PDO $conn, ?string $fi, ?string $ff): array
     foreach ($stmtA->fetchAll(PDO::FETCH_ASSOC) as $a) {
         $monto = (float) $a['monto'];
         $abonosProv += $monto;
-        $prov = $a['casa_farmaceutica'] ?: 'Proveedor';
+        $prov = $a['proveedor'] ?: ($a['casa_farmaceutica'] ?: 'Proveedor');
+        $esReembolso = $monto < 0; // devolución de medicamento: el proveedor regresa dinero
         $mov[] = [
             'fecha_sort' => $a['fecha_abono'] . ' 12:00:00',
             'fecha_txt'  => date('d/m/Y', strtotime($a['fecha_abono'])),
-            'tipo'       => 'Egreso',
-            'categoria'  => 'Pago a proveedor',
-            'concepto'   => 'Abono a ' . $prov
+            'tipo'       => $esReembolso ? 'Ingreso' : 'Egreso',
+            'categoria'  => $esReembolso ? 'Reembolso de proveedor' : 'Pago a proveedor',
+            'concepto'   => ($esReembolso ? 'Reembolso de ' : 'Abono a ') . $prov
                 . ($a['referencia'] ? ' (' . $a['referencia'] . ')' : '')
                 . ' — ' . $a['forma_pago'],
             'monto'      => -$monto,
+            'recibo'     => ['tipo' => 'proveedor', 'ref' => $a['codigo_referencia'] ?: ('SIN-REF-' . $a['id_compra'])],
         ];
     }
 
@@ -460,8 +496,9 @@ function calcularCajaChica(PDO $conn, ?string $fi, ?string $ff): array
             'fecha_txt'  => fechaGT($m['fecha_movimiento'] . ' 12:30:00', 'd/m/Y'),
             'tipo'       => $m['tipo_movimiento'],
             'categoria'  => $m['categoria'] ?: ($esIngreso ? 'Ingreso manual' : 'Gasto caja chica'),
-            'concepto'   => $m['concepto'],
+            'concepto'   => $m['concepto'] . (!empty($m['persona']) ? ' — ' . ($esIngreso ? 'de ' : 'a ') . $m['persona'] : ''),
             'monto'      => $esIngreso ? $monto : -$monto,
+            'recibo'     => ['tipo' => 'caja', 'id_movimiento' => (int) $m['id_movimiento']],
         ];
     }
 
@@ -592,6 +629,7 @@ if ($userRol === 'Doctor') {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="../../assets/js/recibos.js?v=<?= @filemtime(__DIR__ . '/../../assets/js/recibos.js') ?: '1' ?>"></script>
     
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -653,7 +691,9 @@ if ($userRol === 'Doctor') {
             .nav-tabs { display: none; }
             .tab-content { display: block !important; margin-bottom: 2rem; page-break-inside: avoid; }
         }
-    </style>
+            .btn-recibo { border: 1px solid #E2E8F0; background: #fff; border-radius: 8px; width: 30px; height: 30px; cursor: pointer; color: #0277BD; }
+        .btn-recibo:hover { background: #EBF8FF; border-color: #90CDF4; }
+</style>
 </head>
 <body>
     <div class="container">
@@ -1018,11 +1058,12 @@ if ($userRol === 'Doctor') {
                             <th>Concepto</th>
                             <th style="text-align:right;">Monto</th>
                             <th style="text-align:right;">Saldo acumulado</th>
+                            <th class="no-print" style="text-align:center;">Recibo</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php if (empty($cajaPeriodo['movimientos'])): ?>
-                        <tr><td colspan="6" style="text-align: center;">No hay movimientos de caja en este periodo</td></tr>
+                        <tr><td colspan="7" style="text-align: center;">No hay movimientos de caja en este periodo</td></tr>
                         <?php else: ?>
                         <?php foreach ($cajaPeriodo['movimientos'] as $m): ?>
                         <tr>
@@ -1038,6 +1079,14 @@ if ($userRol === 'Doctor') {
                                 <?php echo ($m['monto'] >= 0 ? '+ ' : '− ') . 'Q' . number_format(abs($m['monto']), 2); ?>
                             </td>
                             <td style="text-align:right;">Q<?php echo number_format($m['saldo_acum'], 2); ?></td>
+                            <td class="no-print" style="text-align:center;">
+                                <?php if (!empty($m['recibo_id'])): ?>
+                                <button type="button" class="btn-recibo" title="Ver recibo" onclick="Recibos.abrir(<?php echo (int) $m['recibo_id']; ?>)"><i class="bi bi-receipt"></i></button>
+                                <?php elseif (!empty($m['recibo'])): ?>
+                                <button type="button" class="btn-recibo" title="<?php echo $m['recibo']['tipo'] === 'caja' ? ($m['tipo'] === 'Ingreso' ? 'Recibo de ingreso' : 'Vale de caja chica') : ($m['recibo']['tipo'] === 'proveedor' ? 'Comprobante de pago' : 'Recibo de pago'); ?>"
+                                        onclick='Recibos.listar(<?php echo htmlspecialchars(json_encode($m['recibo']), ENT_QUOTES); ?>, { directo: true })'><i class="bi bi-receipt"></i></button>
+                                <?php endif; ?>
+                            </td>
                         </tr>
                         <?php endforeach; ?>
                         <tr style="font-weight: 700; background: #f7fafc;">
@@ -1046,6 +1095,7 @@ if ($userRol === 'Doctor') {
                                 <?php echo 'Q' . number_format($cajaPeriodo['saldo'], 2); ?>
                             </td>
                             <td style="text-align:right;">Q<?php echo number_format($cajaPeriodo['saldo'], 2); ?></td>
+                            <td class="no-print"></td>
                         </tr>
                         <?php endif; ?>
                     </tbody>
@@ -1264,6 +1314,10 @@ if ($userRol === 'Doctor') {
                 ? 'Ej. Reposición de fondo semanal, venta de mostrador sin factura...'
                 : 'Ej. Pago de energía eléctrica, almuerzo, envío...';
             document.getElementById('expenseSubmitBtn').textContent = esIng ? 'Guardar Ingreso' : 'Guardar Gasto';
+            document.getElementById('expensePersonaLabel').textContent = esIng ? 'Recibido de' : 'Entregado a';
+            document.getElementById('expensePersona').placeholder = esIng
+                ? 'Nombre de quien entrega el dinero (aparece en el recibo)'
+                : 'Nombre de quien recibe el dinero (aparece en el vale)';
         }
 
         function openExpenseModal(tipo) {
@@ -1293,7 +1347,13 @@ if ($userRol === 'Doctor') {
                     if (data.success) {
                         uiToast(data.message || 'Movimiento registrado', 'success');
                         try { sessionStorage.setItem('reportTab', 'caja'); } catch (e) {}
-                        setTimeout(() => location.reload(), 800);
+                        document.getElementById('expenseModal').classList.remove('show');
+                        // Vale (gasto) o recibo (ingreso) listo para imprimir; al cerrarlo se actualiza
+                        if (data.id_movimiento && window.Recibos) {
+                            Recibos.listar({ tipo: 'caja', id_movimiento: data.id_movimiento }, { directo: true, onClose: () => location.reload() });
+                        } else {
+                            setTimeout(() => location.reload(), 800);
+                        }
                     } else {
                         uiToast('Error: ' + data.message, 'error', 5000);
                     }
@@ -1338,6 +1398,10 @@ if ($userRol === 'Doctor') {
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">Concepto</label>
                         <input type="text" name="concepto" id="expenseConcepto" class="form-control" placeholder="Ej. Pago de energía eléctrica, almuerzo, envío..." required maxlength="255">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" id="expensePersonaLabel">Entregado a</label>
+                        <input type="text" name="persona" id="expensePersona" class="form-control" maxlength="150" placeholder="Nombre de quien recibe el dinero (aparece en el vale)">
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">Monto (Q)</label>

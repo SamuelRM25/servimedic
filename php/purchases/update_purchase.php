@@ -69,7 +69,7 @@ try {
         $pu = round((float) ($it['precio_unitario'] ?? -1), 2);
         $pv = round((float) ($it['precio_venta'] ?? -1), 2);
         if (!$id) throw new Exception('Producto inválido');
-        if ($cant < 1) throw new Exception('La cantidad debe ser al menos 1');
+        if ($cant < 0) throw new Exception('La cantidad no puede ser negativa');
         if ($pu < 0 || $pv < 0) throw new Exception('Los precios no pueden ser negativos');
         $venc = trim((string) ($it['fecha_vencimiento'] ?? ''));
         if ($venc !== '' && !fechaValida($venc)) throw new Exception('Fecha de vencimiento inválida');
@@ -84,6 +84,8 @@ try {
 
     $database = new Database();
     $conn = $database->getConnection();
+    require_once '../../includes/recibos.php';
+    asegurarTablaRecibos($conn); // antes de la transacción
     $conn->beginTransaction();
 
     // ---------- Filas actuales de la compra ----------
@@ -143,6 +145,10 @@ try {
 
     foreach ($itemsPorId as $id => $it) {
         $act = $actuales[$id];
+        // 0 unidades solo si ya se devolvió todo el producto al proveedor
+        if ($it['cantidad'] === 0 && (int) $act['cantidad'] !== 0) {
+            throw new Exception($act['nombre_medicamento'] . ': la cantidad debe ser al menos 1 (para regresar producto usa "Devolución")');
+        }
 
         // --- Inventario: ajustar por la diferencia de cantidad ---
         $delta = $it['cantidad'] - (int) $act['cantidad'];
@@ -169,7 +175,15 @@ try {
         $total = round($it['cantidad'] * $it['precio_unitario'], 2);
 
         // Quitar el abono automático de "al contado" (se vuelve a crear si sigue siendo contado)
+        // Comprobantes de esos pagos automáticos (se borran si quedan sin pagos)
+        $stmtRecAutos = $conn->prepare("SELECT DISTINCT id_recibo FROM abonos_compras WHERE id_compra = ? AND observaciones LIKE ? AND id_recibo IS NOT NULL");
+        $stmtRecAutos->execute([$id, ABONO_CONTADO_PREFIJO . '%']);
+        $recibosAutos = $stmtRecAutos->fetchAll(PDO::FETCH_COLUMN);
         $stmtBorrarAutos->execute([$id, ABONO_CONTADO_PREFIJO . '%']);
+        foreach ($recibosAutos as $idRecAuto) {
+            $conn->prepare("DELETE FROM recibos WHERE id_recibo = ? AND NOT EXISTS (SELECT 1 FROM abonos_compras WHERE id_recibo = ?)")
+                 ->execute([$idRecAuto, $idRecAuto]);
+        }
 
         $stmtManual->execute([$id]);
         $abonosManuales = round((float) $stmtManual->fetchColumn(), 2);

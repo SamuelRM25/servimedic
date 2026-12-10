@@ -11,6 +11,7 @@
 session_start();
 require_once '../../config/database.php';
 require_once '../../includes/functions.php';
+require_once '../../includes/recibos.php';
 
 header('Content-Type: application/json');
 
@@ -39,6 +40,7 @@ try {
 
     $database = new Database();
     $conn = $database->getConnection();
+    asegurarTablaRecibos($conn);
 
     $conn->beginTransaction();
 
@@ -91,6 +93,7 @@ try {
     $conn->prepare("UPDATE pedidos SET cotizacion_origen_id = NULL WHERE cotizacion_origen_id = ?")->execute([$idPedido]);
 
     $conn->prepare("DELETE FROM detalle_pedidos WHERE id_pedido = ?")->execute([$idPedido]);
+    $conn->prepare("DELETE FROM recibos WHERE tipo = 'Cliente' AND id_pedido = ?")->execute([$idPedido]);
     $conn->prepare("DELETE FROM pedidos WHERE id_pedido = ?")->execute([$idPedido]);
 
     $conn->commit();

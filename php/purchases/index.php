@@ -70,6 +70,17 @@ try {
     ")->fetchAll(PDO::FETCH_ASSOC) as $st) {
         $stockPorCompra[(int) $st['id_compra']] = (int) $st['cantidad_med'];
     }
+    // Existencia total de cada compra (lote original + traslados) y devoluciones hechas
+    $stockTotalPorCompra = [];
+    foreach ($conn->query("SELECT id_compra, SUM(cantidad_med) AS total FROM inventario WHERE id_compra IS NOT NULL GROUP BY id_compra")->fetchAll(PDO::FETCH_ASSOC) as $st) {
+        $stockTotalPorCompra[(int) $st['id_compra']] = (int) $st['total'];
+    }
+    $devolucionesPorCompra = [];
+    try {
+        foreach ($conn->query("SELECT id_compra, SUM(cantidad) AS cantidad, MAX(fecha_devolucion) AS ultima FROM devoluciones_compras GROUP BY id_compra")->fetchAll(PDO::FETCH_ASSOC) as $dv) {
+            $devolucionesPorCompra[(int) $dv['id_compra']] = $dv;
+        }
+    } catch (Exception $e) { /* aún no hay devoluciones */ }
     $comprasEdicion = [];
     foreach ($compras as $c) {
         $ref = $c['codigo_referencia'] ?? 'SIN-REF-' . $c['id_compra'];
@@ -106,7 +117,11 @@ try {
             'abono_contado' => (float) ($abonosPorCompra[$idc]['auto_contado'] ?? 0),
             'abonos_manuales' => (float) ($abonosPorCompra[$idc]['manuales'] ?? 0),
             // unidades que ya salieron del inventario (no se puede bajar de aquí)
-            'cantidad_minima' => $stock === null ? 1 : max(1, (int) $c['cantidad'] - $stock),
+            'cantidad_minima' => $stock === null ? ((int) $c['cantidad'] > 0 ? 1 : 0) : max((int) $c['cantidad'] > 0 ? 1 : 0, (int) $c['cantidad'] - $stock),
+            // para devoluciones: cuánto queda en inventario de esta compra y cuánto ya se devolvió
+            'en_inventario' => $stockTotalPorCompra[$idc] ?? null,
+            'devuelto' => (int) ($devolucionesPorCompra[$idc]['cantidad'] ?? 0),
+            'ultima_devolucion' => $devolucionesPorCompra[$idc]['ultima'] ?? null,
         ];
     }
 
@@ -114,7 +129,7 @@ try {
     $proveedoresCatalogo = [];
     try {
         asegurarColumnasVisitador($conn);
-        foreach ($conn->query("SELECT nombre, visitador_nombre, visitador_telefono, visitador_actualizado FROM proveedores")->fetchAll(PDO::FETCH_ASSOC) as $pc) {
+        foreach ($conn->query("SELECT nombre, visitador_nombre, visitador_telefono, visitador_actualizado, saldo_anterior, saldo_anterior_nota, saldo_anterior_actualizado FROM proveedores")->fetchAll(PDO::FETCH_ASSOC) as $pc) {
             $proveedoresCatalogo[mb_strtolower(trim($pc['nombre']), 'UTF-8')] = $pc;
         }
     } catch (Exception $e) {
@@ -154,17 +169,29 @@ try {
     }
     foreach ($porProveedor as $key => &$provRef) {
         $provRef['visitador'] = $proveedoresCatalogo[$key] ?? null;
+        // TOTAL (compras) · SALDO ANTERIOR (antes del sistema) · SALDO ACTUAL (compras) · SALDO A PAGAR
+        $provRef['saldo_anterior'] = round((float) ($proveedoresCatalogo[$key]['saldo_anterior'] ?? 0), 2);
+        $provRef['saldo_anterior_nota'] = $proveedoresCatalogo[$key]['saldo_anterior_nota'] ?? '';
+        $provRef['saldo_anterior_actualizado'] = $proveedoresCatalogo[$key]['saldo_anterior_actualizado'] ?? null;
+        $provRef['saldo_a_pagar'] = round($provRef['saldo_anterior'] + (float) $provRef['saldo'], 2);
     }
     unset($provRef);
 
     $provTotalGeneral = array_sum(array_column($porProveedor, 'total'));
     $provSaldoGeneral = array_sum(array_column($porProveedor, 'saldo'));
+    $provAnteriorGeneral = array_sum(array_column($porProveedor, 'saldo_anterior'));
+    $provAPagarGeneral = array_sum(array_column($porProveedor, 'saldo_a_pagar'));
 
 } catch (Exception $e) {
     die("Error: " . $e->getMessage());
 }
 
 $userRole = $_SESSION['rol'] ?? '';
+// Mensaje y comprobante del último abono registrado (add_payment.php redirige aquí)
+$flashMensaje = $_SESSION['message'] ?? null;
+$flashTipo = $_SESSION['message_type'] ?? 'info';
+$reciboNuevo = isset($_SESSION['recibo_nuevo']) ? (int) $_SESSION['recibo_nuevo'] : null;
+unset($_SESSION['message'], $_SESSION['message_type'], $_SESSION['recibo_nuevo']);
 ?>
 
 <!DOCTYPE html>
@@ -840,6 +867,15 @@ $userRole = $_SESSION['rol'] ?? '';
 
         .provider-total-item { display: flex; flex-direction: column; align-items: flex-end; gap: 0.1rem; }
 
+        .saldo-ant-btn {
+            border: 1px dashed var(--color-border); background: var(--color-white); border-radius: 8px;
+            padding: .15rem .55rem; font-family: inherit; font-size: .85rem; font-weight: 700; cursor: pointer;
+            color: var(--color-text-light);
+        }
+        .saldo-ant-btn.tiene { border-style: solid; color: var(--color-text); }
+        .saldo-ant-btn:hover { border-color: var(--color-blue); color: var(--color-blue); }
+        @media (max-width: 900px) { .provider-totals { flex-wrap: wrap; gap: .9rem; justify-content: flex-end; } }
+
         .provider-total-label {
             font-size: 0.72rem;
             color: var(--color-text-light);
@@ -898,6 +934,18 @@ $userRole = $_SESSION['rol'] ?? '';
         .items-table .med-ro { font-weight: 600; font-size: 0.85rem; }
         .items-table .med-ro small { display: block; font-weight: 400; color: var(--color-text-light); }
         .items-table .min-hint { display: block; font-size: 0.7rem; color: var(--color-text-light); margin-top: 2px; }
+
+        /* Devoluciones */
+        .btn-devolver {
+            border: 1px solid #FEB2B2; background: #FFF5F5; color: #9B2C2C; border-radius: 8px;
+            padding: .3rem .55rem; font-size: .75rem; font-weight: 600; cursor: pointer; white-space: nowrap; font-family: inherit;
+        }
+        .btn-devolver:hover:not(:disabled) { background: #FED7D7; }
+        .btn-devolver:disabled { opacity: .45; cursor: not-allowed; }
+        .items-table .med-ro small.dev-hint { color: #C53030; font-weight: 600; }
+        #devolucionModal { z-index: 3100; }
+        .dev-resumen { background: var(--color-bg); border-radius: 10px; padding: .75rem 1rem; font-size: .88rem; line-height: 1.6; margin-top: .5rem; }
+        .dev-resumen strong { color: var(--color-text); }
 
         /* Visitador del proveedor */
         .provider-visitador {
@@ -969,8 +1017,11 @@ $userRole = $_SESSION['rol'] ?? '';
             <div class="stat-card">
                 <div class="stat-label">Total Adeudado</div>
                 <div class="stat-value">
-                    Q<?php echo number_format(array_sum(array_column($compras, 'saldo')), 2); ?>
+                    Q<?php echo number_format(array_sum(array_column($compras, 'saldo')) + ($provAnteriorGeneral ?? 0), 2); ?>
                 </div>
+                <?php if (($provAnteriorGeneral ?? 0) > 0): ?>
+                <div style="font-size: .78rem; color: var(--color-text-light); margin-top: .25rem;">Incluye saldo anterior: Q<?php echo number_format($provAnteriorGeneral, 2); ?></div>
+                <?php endif; ?>
             </div>
         </div>
 
@@ -1096,6 +1147,7 @@ $userRole = $_SESSION['rol'] ?? '';
                                         <li><span class="dropdown-item-text text-muted">Pagado</span></li>
                                         <?php endif; ?>
                                         <li><a class="dropdown-item" href="#" onclick="event.preventDefault(); event.stopPropagation(); openEditPurchase(<?php echo htmlspecialchars(json_encode((string) $ref), ENT_QUOTES); ?>)"><i class="bi bi-pencil"></i> Editar compra</a></li>
+                                        <li><a class="dropdown-item" href="#" onclick="event.preventDefault(); event.stopPropagation(); Recibos.listar({ tipo: 'proveedor', ref: <?php echo htmlspecialchars(json_encode((string) $ref), ENT_QUOTES); ?> })"><i class="bi bi-receipt"></i> Comprobantes de pago</a></li>
                                         <?php if ($userRole === 'Administrador'): ?>
                                         <li><hr class="dropdown-divider"></li>
                                         <li><a class="dropdown-item text-danger" href="#" onclick="event.preventDefault(); event.stopPropagation(); eliminarCompra(<?php echo htmlspecialchars(json_encode((string) $ref), ENT_QUOTES); ?>)"><i class="bi bi-trash"></i> Eliminar compra</a></li>
@@ -1168,13 +1220,21 @@ $userRole = $_SESSION['rol'] ?? '';
                     <strong><?php echo count($porProveedor); ?></strong>
                 </div>
                 <div class="provider-summary-item">
-                    <span class="label">Total Comprado</span>
+                    <span class="label">Total</span>
                     <strong>Q<?php echo number_format($provTotalGeneral, 2); ?></strong>
                 </div>
                 <div class="provider-summary-item">
-                    <span class="label">Saldo Pendiente</span>
-                    <strong style="color: <?php echo $provSaldoGeneral > 0 ? 'var(--color-danger)' : 'var(--color-success)'; ?>;">
-                        Q<?php echo number_format($provSaldoGeneral, 2); ?>
+                    <span class="label">Saldo Anterior</span>
+                    <strong>Q<?php echo number_format($provAnteriorGeneral, 2); ?></strong>
+                </div>
+                <div class="provider-summary-item">
+                    <span class="label">Saldo Actual</span>
+                    <strong>Q<?php echo number_format($provSaldoGeneral, 2); ?></strong>
+                </div>
+                <div class="provider-summary-item">
+                    <span class="label">Saldo a Pagar</span>
+                    <strong style="color: <?php echo $provAPagarGeneral > 0.004 ? 'var(--color-danger)' : 'var(--color-success)'; ?>;">
+                        Q<?php echo number_format($provAPagarGeneral, 2); ?>
                     </strong>
                 </div>
                 <div class="provider-summary-hint">
@@ -1191,11 +1251,12 @@ $userRole = $_SESSION['rol'] ?? '';
 
             <?php foreach ($porProveedor as $prov): ?>
             <?php
-                $provPagado = $prov['saldo'] <= 0.004;
+                $provPagado = $prov['saldo_a_pagar'] <= 0.004;
+                $esSinProveedor = mb_strtolower($prov['nombre'], 'UTF-8') === 'sin proveedor';
                 $numCompras = count($prov['items']);
                 $facturasProv = array_unique(array_filter(array_map(fn($i) => $i['numero_factura'] ?? '', $prov['items'])));
             ?>
-            <div class="provider-card" data-proveedor="<?php echo htmlspecialchars(mb_strtolower($prov['nombre'], 'UTF-8')); ?>" data-saldo="<?php echo $prov['saldo']; ?>">
+            <div class="provider-card" data-proveedor="<?php echo htmlspecialchars(mb_strtolower($prov['nombre'], 'UTF-8')); ?>" data-saldo="<?php echo $prov['saldo_a_pagar']; ?>">
                 <div class="provider-header" onclick="toggleProvider(this)">
                     <div class="provider-info">
                         <i class="bi bi-chevron-right provider-chevron"></i>
@@ -1244,12 +1305,35 @@ $userRole = $_SESSION['rol'] ?? '';
                             <strong>Q<?php echo number_format($prov['total'], 2); ?></strong>
                         </div>
                         <div class="provider-total-item">
-                            <span class="provider-total-label">Saldo</span>
-                            <strong style="color: <?php echo $provPagado ? 'var(--color-success)' : 'var(--color-danger)'; ?>;">
-                                Q<?php echo number_format($prov['saldo'], 2); ?>
+                            <span class="provider-total-label">Saldo anterior</span>
+                            <?php if ($esSinProveedor): ?>
+                            <strong style="color: var(--color-text-light);">—</strong>
+                            <?php else: ?>
+                            <button type="button" class="saldo-ant-btn<?php echo $prov['saldo_anterior'] > 0 ? ' tiene' : ''; ?>"
+                                    onclick="event.stopPropagation(); openSaldoAnterior(this)"
+                                    data-proveedor-nombre="<?php echo htmlspecialchars($prov['nombre']); ?>"
+                                    data-monto="<?php echo $prov['saldo_anterior']; ?>"
+                                    data-nota="<?php echo htmlspecialchars($prov['saldo_anterior_nota'] ?? ''); ?>"
+                                    title="<?php echo $prov['saldo_anterior'] > 0 ? htmlspecialchars(($prov['saldo_anterior_nota'] ? $prov['saldo_anterior_nota'] . ' · ' : '') . 'Clic para cambiar') : 'Agregar saldo de compras anteriores al sistema'; ?>">
+                                <?php if ($prov['saldo_anterior'] > 0): ?>
+                                Q<?php echo number_format($prov['saldo_anterior'], 2); ?> <i class="bi bi-pencil"></i>
+                                <?php else: ?>
+                                <i class="bi bi-plus-lg"></i> Agregar
+                                <?php endif; ?>
+                            </button>
+                            <?php endif; ?>
+                        </div>
+                        <div class="provider-total-item">
+                            <span class="provider-total-label">Saldo actual</span>
+                            <strong>Q<?php echo number_format($prov['saldo'], 2); ?></strong>
+                        </div>
+                        <div class="provider-total-item">
+                            <span class="provider-total-label">Saldo a pagar</span>
+                            <strong style="color: <?php echo $provPagado ? 'var(--color-success)' : 'var(--color-danger)'; ?>; font-size: 1.05rem;">
+                                Q<?php echo number_format($prov['saldo_a_pagar'], 2); ?>
                             </strong>
                         </div>
-                        <?php if ($numCompras === 0): ?>
+                        <?php if ($numCompras === 0 && $prov['saldo_anterior'] <= 0): ?>
                         <span class="badge" style="background: var(--color-bg); color: var(--color-text-light);">Sin compras</span>
                         <?php else: ?>
                         <span class="badge <?php echo $provPagado ? 'badge-pagado' : 'badge-pendiente'; ?>">
@@ -1497,13 +1581,14 @@ $userRole = $_SESSION['rol'] ?? '';
                         <table class="items-table">
                             <thead>
                                 <tr>
-                                    <th style="width: 26%">Medicamento</th>
-                                    <th style="width: 11%">Lote</th>
+                                    <th style="width: 20%">Medicamento</th>
+                                    <th style="width: 10%">Lote</th>
                                     <th style="width: 13%">Vence</th>
                                     <th style="width: 10%">Cant.</th>
                                     <th style="width: 13%">P. Compra</th>
                                     <th style="width: 13%">P. Venta</th>
                                     <th style="width: 14%">Subtotal</th>
+                                    <th style="width: 9%; text-align:center;">Devolución</th>
                                 </tr>
                             </thead>
                             <tbody id="editItemsBody"></tbody>
@@ -1519,6 +1604,85 @@ $userRole = $_SESSION['rol'] ?? '';
                     <button type="submit" class="btn btn-primary" style="width: 100%;">
                         <i class="bi bi-save"></i> Guardar Cambios
                     </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Saldo anterior del proveedor -->
+    <div class="modal-overlay" id="saldoAnteriorModal">
+        <div class="modal" style="max-width: 460px;">
+            <div class="modal-header">
+                <h2 class="modal-title">Saldo anterior</h2>
+                <button class="modal-close" onclick="closeModal('saldoAnteriorModal')"><i class="bi bi-x-lg"></i></button>
+            </div>
+            <form id="saldoAnteriorForm" onsubmit="guardarSaldoAnterior(event)">
+                <div class="modal-body">
+                    <p style="margin-bottom: 1rem; color: var(--color-text-light); font-size: .9rem;">
+                        Proveedor: <strong id="saldoAntProveedor" style="color: var(--color-text);"></strong><br>
+                        Lo que se le debía por compras hechas <strong>antes de usar el sistema</strong>. Se suma al saldo actual para calcular el saldo a pagar.
+                    </p>
+                    <div class="form-group">
+                        <label class="form-label">Monto del saldo anterior (Q) *</label>
+                        <input type="number" id="saldoAntMonto" class="form-control" min="0" step="0.01" required>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Nota</label>
+                        <input type="text" id="saldoAntNota" class="form-control" maxlength="255" placeholder="Ej. Facturas 1520 y 1544 de septiembre">
+                    </div>
+                    <p style="font-size: .8rem; color: var(--color-text-light);">Cuando le pagues parte de ese saldo, actualiza aquí el monto que queda. Pon 0 para quitarlo.</p>
+                </div>
+                <div style="padding: 1rem 1.5rem; border-top: 1px solid var(--color-border); display:flex; gap:.75rem; justify-content:flex-end;">
+                    <button type="button" class="btn btn-secondary" onclick="closeModal('saldoAnteriorModal')">Cancelar</button>
+                    <button type="submit" class="btn btn-primary"><i class="bi bi-save"></i> Guardar</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Devolución de un medicamento al proveedor -->
+    <div class="modal-overlay" id="devolucionModal">
+        <div class="modal" style="max-width: 520px;">
+            <div class="modal-header">
+                <h2 class="modal-title">Devolución al proveedor</h2>
+                <button class="modal-close" onclick="closeModal('devolucionModal')"><i class="bi bi-x-lg"></i></button>
+            </div>
+            <form id="devolucionForm" onsubmit="guardarDevolucion(event)">
+                <div class="modal-body">
+                    <p style="margin-bottom: .25rem;"><strong id="devNombre"></strong></p>
+                    <p style="color: var(--color-text-light); font-size: .85rem; margin-bottom: 1rem;" id="devInfo"></p>
+                    <div class="form-row-3" style="grid-template-columns: 1fr 1fr;">
+                        <div class="form-group">
+                            <label class="form-label">Cantidad a devolver *</label>
+                            <input type="number" id="devCantidad" class="form-control" min="1" step="1" required oninput="updateDevolucionPreview()">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">Fecha *</label>
+                            <input type="date" id="devFecha" class="form-control" required>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Motivo *</label>
+                        <input type="text" id="devMotivo" class="form-control" maxlength="200" required list="devMotivos" placeholder="Ej. Producto dañado, vencimiento corto, error en pedido">
+                        <datalist id="devMotivos">
+                            <option value="Producto dañado"><option value="Vencimiento corto"><option value="Error en el pedido">
+                            <option value="Producto equivocado"><option value="Sobrante / no se necesitó">
+                        </datalist>
+                    </div>
+                    <div class="form-group" id="devReembolsoGroup" style="display:none;">
+                        <label class="form-label">¿Cómo devuelve el dinero el proveedor?</label>
+                        <select id="devFormaReembolso" class="form-control">
+                            <option value="Efectivo">Efectivo</option>
+                            <option value="Transferencia">Transferencia</option>
+                            <option value="Cheque">Cheque</option>
+                            <option value="Nota de crédito">Nota de crédito</option>
+                        </select>
+                    </div>
+                    <div class="dev-resumen" id="devResumen"></div>
+                </div>
+                <div style="padding: 1rem 1.5rem; border-top: 1px solid var(--color-border); display:flex; gap:.75rem; justify-content:flex-end;">
+                    <button type="button" class="btn btn-secondary" onclick="closeModal('devolucionModal')">Cancelar</button>
+                    <button type="submit" class="btn btn-primary" style="background: linear-gradient(135deg,#E53E3E,#C53030);"><i class="bi bi-arrow-return-left"></i> Registrar devolución</button>
                 </div>
             </form>
         </div>
@@ -1631,6 +1795,7 @@ $userRole = $_SESSION['rol'] ?? '';
 
     <!-- Bootstrap JS -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="../../assets/js/recibos.js?v=<?= @filemtime(__DIR__ . '/../../assets/js/recibos.js') ?: '1' ?>"></script>
     <script>
         // ===== Pestañas: Todas las Compras / Por Proveedor =====
         function switchPurchasesTab(tab) {
@@ -2008,6 +2173,15 @@ $userRole = $_SESSION['rol'] ?? '';
             document.getElementById(modalId).classList.remove('show');
         }
 
+        // ===== Mensaje del último abono y su comprobante =====
+        document.addEventListener('DOMContentLoaded', () => {
+            const msg = <?php echo json_encode($flashMensaje); ?>;
+            const tipo = <?php echo json_encode($flashTipo); ?>;
+            const recibo = <?php echo json_encode($reciboNuevo); ?>;
+            if (msg && typeof uiToast === 'function') uiToast(msg, tipo === 'error' ? 'error' : 'success', 5000);
+            if (recibo && window.Recibos) Recibos.abrir(recibo);
+        });
+
         // ===== Eliminar compra (solo Administrador) =====
         async function eliminarCompra(ref) {
             const c = comprasEdicion[ref];
@@ -2070,12 +2244,25 @@ $userRole = $_SESSION['rol'] ?? '';
                     <td><input type="number" data-f="cantidad" min="${it.cantidad_minima}" step="1" required oninput="updateEditPreview()"></td>
                     <td><input type="number" data-f="precio_unitario" min="0" step="0.01" required oninput="updateEditPreview()"></td>
                     <td><input type="number" data-f="precio_venta" min="0" step="0.01" required></td>
-                    <td style="text-align: right; font-weight: 600;">Q<span class="row-total">0.00</span></td>`;
+                    <td style="text-align: right; font-weight: 600;">Q<span class="row-total">0.00</span></td>
+                    <td style="text-align: center;"><button type="button" class="btn-devolver" title="Devolver al proveedor" onclick="abrirDevolucion(${it.id_compra})"><i class="bi bi-arrow-return-left"></i> Devolver</button></td>`;
                 const med = tr.querySelector('.med-ro');
                 med.textContent = it.nombre;
                 const sub = document.createElement('small');
                 sub.textContent = [it.codigo, it.presentacion].filter(Boolean).join(' · ');
                 med.appendChild(sub);
+                if (it.devuelto > 0) {
+                    const dv = document.createElement('small');
+                    dv.className = 'dev-hint';
+                    dv.textContent = '↩ Devuelto: ' + it.devuelto + ' u.' + (it.ultima_devolucion ? ' (' + it.ultima_devolucion.split('-').reverse().join('/') + ')' : '');
+                    med.appendChild(dv);
+                }
+                const disponible = it.en_inventario === null ? it.cantidad : Math.min(it.cantidad, it.en_inventario);
+                if (disponible <= 0) {
+                    const b = tr.querySelector('.btn-devolver');
+                    b.disabled = true;
+                    b.title = it.cantidad <= 0 ? 'Ya se devolvió todo' : 'No queda producto de esta compra en inventario';
+                }
                 tr.querySelector('[data-f=lote]').value = it.lote || '';
                 tr.querySelector('[data-f=fecha_vencimiento]').value = (it.fecha_vencimiento || '').substring(0, 10);
                 tr.querySelector('[data-f=cantidad]').value = it.cantidad;
@@ -2093,6 +2280,111 @@ $userRole = $_SESSION['rol'] ?? '';
 
             updateEditPreview();
             document.getElementById('editPurchaseModal').classList.add('show');
+        }
+
+        // ===== Saldo anterior del proveedor =====
+        let saldoAntProveedor = '';
+        function openSaldoAnterior(btn) {
+            saldoAntProveedor = btn.dataset.proveedorNombre;
+            document.getElementById('saldoAntProveedor').textContent = saldoAntProveedor;
+            const m = parseFloat(btn.dataset.monto) || 0;
+            document.getElementById('saldoAntMonto').value = m > 0 ? m.toFixed(2) : '';
+            document.getElementById('saldoAntNota').value = btn.dataset.nota || '';
+            document.getElementById('saldoAnteriorModal').classList.add('show');
+            setTimeout(() => document.getElementById('saldoAntMonto').focus(), 50);
+        }
+        async function guardarSaldoAnterior(e) {
+            e.preventDefault();
+            const monto = parseFloat(document.getElementById('saldoAntMonto').value);
+            if (isNaN(monto) || monto < 0) { uiToast('Escribe un monto válido (0 o más)', 'warning'); return; }
+            try {
+                const res = await fetch('save_saldo_anterior.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ proveedor: saldoAntProveedor, monto: monto, nota: document.getElementById('saldoAntNota').value.trim() })
+                });
+                const r = await res.json();
+                if (!r.success) { uiToast('Error: ' + r.message, 'error', 5000); return; }
+                closeModal('saldoAnteriorModal');
+                uiToast(r.message, 'success');
+                try { sessionStorage.setItem('purchasesTab', 'proveedores'); } catch (err) {}
+                setTimeout(() => location.reload(), 700);
+            } catch (err) {
+                console.error(err);
+                uiToast('No se pudo guardar el saldo anterior', 'error', 5000);
+            }
+        }
+
+        // ===== Devolución de un medicamento =====
+        let devItem = null;
+        function abrirDevolucion(idCompra) {
+            devItem = compraEditando && compraEditando.items.find(i => i.id_compra == idCompra);
+            if (!devItem) return;
+            const max = devItem.en_inventario === null ? devItem.cantidad : Math.min(devItem.cantidad, devItem.en_inventario);
+            document.getElementById('devNombre').textContent = devItem.nombre + (devItem.presentacion ? ' — ' + devItem.presentacion : '');
+            document.getElementById('devInfo').textContent =
+                `Compra #${compraEditando.ref} · comprado: ${devItem.cantidad} u. a Q${fmtMoney(devItem.precio_unitario)}` +
+                (devItem.en_inventario !== null ? ` · en inventario: ${devItem.en_inventario} u.` : '') +
+                ` · puedes devolver hasta ${max} u.`;
+            const cant = document.getElementById('devCantidad');
+            cant.max = max; cant.value = Math.min(1, max);
+            const hoy = new Date();
+            document.getElementById('devFecha').value = hoy.getFullYear() + '-' + String(hoy.getMonth() + 1).padStart(2, '0') + '-' + String(hoy.getDate()).padStart(2, '0');
+            document.getElementById('devMotivo').value = '';
+            document.getElementById('devFormaReembolso').value = 'Efectivo';
+            updateDevolucionPreview();
+            document.getElementById('devolucionModal').classList.add('show');
+            setTimeout(() => cant.select(), 50);
+        }
+
+        function updateDevolucionPreview() {
+            if (!devItem) return;
+            const q = Math.max(0, parseInt(document.getElementById('devCantidad').value) || 0);
+            const monto = Math.round(q * devItem.precio_unitario * 100) / 100;
+            const nuevoTotal = Math.round((devItem.cantidad - q) * devItem.precio_unitario * 100) / 100;
+            const pagado = parseFloat(devItem.abonado) || 0;
+            const reembolso = Math.max(0, Math.round((pagado - nuevoTotal) * 100) / 100);
+            const saldo = Math.max(0, Math.round((nuevoTotal - pagado) * 100) / 100);
+            document.getElementById('devReembolsoGroup').style.display = reembolso > 0.009 ? '' : 'none';
+            document.getElementById('devResumen').innerHTML =
+                `Se restan <strong>${q} u.</strong> del inventario y <strong>Q${fmtMoney(monto)}</strong> del total a pagar.<br>` +
+                `Este producto queda en <strong>${devItem.cantidad - q} u. · Q${fmtMoney(nuevoTotal)}</strong>.<br>` +
+                (reembolso > 0.009
+                    ? `<span style="color:#9B2C2C">Ya se había pagado Q${fmtMoney(pagado)}: el proveedor debe reembolsar <strong>Q${fmtMoney(reembolso)}</strong> (aparecerá como ingreso en Reportes).</span>`
+                    : `Saldo pendiente de este producto: <strong>Q${fmtMoney(saldo)}</strong>.`) +
+                `<br><small style="color:var(--color-text-light)">Se aplica de inmediato; los cambios sin guardar de “Editar Compra” se perderán.</small>`;
+        }
+
+        async function guardarDevolucion(e) {
+            e.preventDefault();
+            if (!devItem) return;
+            const q = parseInt(document.getElementById('devCantidad').value) || 0;
+            const max = parseInt(document.getElementById('devCantidad').max) || 0;
+            if (q < 1 || q > max) { uiToast('La cantidad a devolver debe estar entre 1 y ' + max, 'warning'); return; }
+            const motivo = document.getElementById('devMotivo').value.trim();
+            if (!motivo) { uiToast('Escribe el motivo de la devolución', 'warning'); return; }
+            try {
+                const res = await fetch('return_purchase_item.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        id_compra: devItem.id_compra,
+                        cantidad: q,
+                        motivo: motivo,
+                        fecha: document.getElementById('devFecha').value,
+                        forma_reembolso: document.getElementById('devFormaReembolso').value
+                    })
+                });
+                const r = await res.json();
+                if (!r.success) { uiToast('Error: ' + r.message, 'error', 6000); return; }
+                closeModal('devolucionModal');
+                closeModal('editPurchaseModal');
+                uiToast(r.message + (r.reembolso > 0 ? ' · reembolso Q' + fmtMoney(r.reembolso) : ''), 'success', 5000);
+                setTimeout(() => location.reload(), 1200);
+            } catch (err) {
+                console.error(err);
+                uiToast('No se pudo registrar la devolución', 'error', 5000);
+            }
         }
 
         // Calcula cómo quedará la compra con el tipo de pago elegido (mismo cálculo que el servidor)
