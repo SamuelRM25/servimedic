@@ -3,6 +3,7 @@ session_start();
 require_once '../../config/database.php';
 require_once '../../includes/functions.php';
 require_once '../../includes/recibos.php';
+require_once '../../includes/tienda_web.php';
 
 // Verificar sesión
 if (!isset($_SESSION['user_id'])) {
@@ -97,6 +98,31 @@ try {
     $cotizaciones = array_values(array_filter($pedidos, fn($p) => $p['es_cotizacion'] && $p['estado_pedido'] !== 'Cancelado' && $p['estado_pedido'] !== 'Completado'));
     $ventas = array_values(array_filter($pedidos, fn($p) => (!$p['es_cotizacion'] || $p['estado_pedido'] === 'Completado') && $p['estado_pedido'] !== 'Cancelado'));
     $cancelados = array_values(array_filter($pedidos, fn($p) => $p['estado_pedido'] === 'Cancelado'));
+
+    // Pedido de la tienda en línea que se va a convertir (viene del módulo Tienda en línea)
+    $pedidoWebConvertir = null;
+    $avisoPedidoWeb = null;
+    if (!empty($_GET['convertir_web'])) {
+        try {
+            asegurarTablasPedidosWeb($conn);
+            $stmt = $conn->prepare("SELECT * FROM pedidos_web WHERE id_pedido_web = ?");
+            $stmt->execute([(int) $_GET['convertir_web']]);
+            $pw = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$pw) {
+                $avisoPedidoWeb = 'No se encontró el pedido en línea.';
+            } elseif ($pw['id_pedido']) {
+                $avisoPedidoWeb = 'El pedido ' . $pw['numero'] . ' ya fue convertido.';
+            } elseif ($pw['estado'] === 'Cancelado') {
+                $avisoPedidoWeb = 'El pedido ' . $pw['numero'] . ' está cancelado.';
+            } else {
+                $stmt = $conn->prepare("SELECT * FROM detalle_pedidos_web WHERE id_pedido_web = ? ORDER BY id_detalle");
+                $stmt->execute([$pw['id_pedido_web']]);
+                $pw['items'] = $stmt->fetchAll(PDO::FETCH_ASSOC);
+                $pw['pago_nombre'] = PEDIDO_WEB_PAGOS[$pw['metodo_pago']] ?? $pw['metodo_pago'];
+                $pedidoWebConvertir = $pw;
+            }
+        } catch (Exception $e) { error_log('Pedido web: ' . $e->getMessage()); }
+    }
 
 } catch (Exception $e) {
     die("Error: " . $e->getMessage());
@@ -964,6 +990,8 @@ try {
                 grid-template-columns: 1fr;
             }
         }
+        .web-order-note { display: none; margin-bottom: 1rem; padding: .7rem .9rem; border-radius: 10px; background: #EBF8FF; border: 1px solid #90CDF4; color: #2A4365; font-size: .85rem; }
+        .web-order-note.show { display: block; }
     </style>
 </head>
 <body>
@@ -1322,6 +1350,7 @@ try {
             <div class="modal-body">
                 <form id="orderForm">
                     <input type="hidden" name="id_pedido" id="id_pedido">
+                    <div class="web-order-note" id="webOrderNote"></div>
 
                     <!-- Tipo de documento: Cotización vs Venta directa -->
                     <div class="tipo-toggle" id="tipoToggle">
@@ -1853,6 +1882,9 @@ try {
         let editingId = null;
         let currentTab = 'cotizaciones';
         let lastSavedCotizacion = null;
+        let webOrderId = null;          // pedido de la tienda en línea que se está convirtiendo
+        const pedidoWebConvertir = <?php echo json_encode($pedidoWebConvertir, JSON_UNESCAPED_UNICODE); ?>;
+        const avisoPedidoWeb = <?php echo json_encode($avisoPedidoWeb, JSON_UNESCAPED_UNICODE); ?>;
 
         const searchInput = document.getElementById('searchMedicine');
         const searchResults = document.getElementById('searchResults');
@@ -2324,6 +2356,8 @@ try {
         // ============ Modal Nuevo / Editar ============
         function openNewOrder() {
             editingId = null;
+            webOrderId = null;
+            document.getElementById('webOrderNote').classList.remove('show');
             document.getElementById('orderForm').reset();
             document.getElementById('id_pedido').value = '';
             clienteSearchResults.classList.remove('show');
@@ -2402,6 +2436,8 @@ try {
             document.getElementById('id_sucursal').disabled = false;
             document.getElementById('tipoToggle').style.display = '';
             editingId = null;
+            webOrderId = null;
+            document.getElementById('webOrderNote').classList.remove('show');
         }
 
         function closeModal(id) {
@@ -2420,6 +2456,7 @@ try {
             const formData = new FormData(this);
             const data = {
                 id_pedido: formData.get('id_pedido') || null,
+                id_pedido_web: webOrderId,
                 es_cotizacion: currentTipo === 'cotizacion',
                 id_cliente: formData.get('id_cliente') || null,
                 cliente_nombre: formData.get('cliente_nombre'),
@@ -2457,6 +2494,8 @@ try {
                 const result = await response.json();
 
                 if (result.success) {
+                    // Pedido en línea convertido: al recargar se vuelve al módulo Tienda en línea
+                    if (data.id_pedido_web) { try { sessionStorage.setItem('volverTienda', '1'); } catch (e) {} }
                     if (result.es_cotizacion && !data.id_pedido) {
                         // Nueva cotización: mostrar modal de envío
                         lastSavedCotizacion = {
@@ -3105,6 +3144,89 @@ try {
             } catch (e) {}
             aplicarFiltros();
         })();
+
+        // ============ Convertir pedido de la tienda en línea ============
+        function normTxt(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim(); }
+        // Medicamento del inventario para una línea del pedido web: primero el que quedó
+        // vinculado en el catálogo; si no, una única coincidencia clara por nombre.
+        function buscarEnInventarioWeb(item) {
+            if (item.inv_clave) {
+                const porClave = inventario.filter(i => {
+                    const cod = String(i.codigo_medicamento || '').trim().toLowerCase();
+                    const k = cod ? 'C:' + cod : ('N:' + [i.nom_medicamento, i.presentacion_med, i.casa_farmaceutica].map(x => String(x || '').trim()).join('|').toLowerCase());
+                    return k === item.inv_clave.toLowerCase();
+                });
+                if (porClave.length) return porClave.sort((a, b) => b.cantidad_med - a.cantidad_med)[0];
+            }
+            const prod = normTxt(item.producto);
+            if (prod.length < 3) return null;
+            let cands = inventario.filter(i => {
+                const nom = normTxt(i.nom_medicamento);
+                return nom.includes(prod) || (nom.length >= 4 && prod.includes(nom));
+            });
+            if (cands.length > 1) {
+                const pres = normTxt(item.presentacion);
+                const porPres = cands.filter(i => pres && (normTxt(i.presentacion_med).includes(pres) || normTxt(i.nom_medicamento).includes(pres)));
+                if (porPres.length === 1) cands = porPres;
+            }
+            return cands.length === 1 ? cands[0] : null;
+        }
+
+        function convertirPedidoWeb(p) {
+            openNewOrder();
+            webOrderId = p.id_pedido_web;
+            setTipo('venta');
+            document.getElementById('cliente_nombre').value = p.cliente_nombre;
+            document.getElementById('cliente_telefono').value = p.cliente_telefono;
+            document.getElementById('cliente_direccion').value =
+                p.direccion + ', ' + p.municipio + ', ' + p.departamento + (p.referencias ? ' (Ref.: ' + p.referencias + ')' : '');
+            const reg = clientesData.find(c => String(c.telefono || '').replace(/\D/g, '').slice(-8) === p.cliente_telefono);
+            if (reg) { idClienteHidden.value = reg.id_cliente; clienteVinculoNota.classList.add('show'); }
+            document.getElementById('condiciones_pago').value = 'Pedido en línea ' + p.numero + ' · ' + p.pago_nombre + (p.nit && p.nit !== 'CF' ? ' · NIT ' + p.nit : '');
+            document.getElementById('tipo_documento').value = (p.nit && p.nit !== 'CF') ? 'Factura' : 'Nota de Envío';
+            document.getElementById('metodoPago').value = { efectivo: 'COD', transferencia: 'Transferencia', tarjeta: 'Tarjeta' }[p.metodo_pago] || 'COD';
+
+            let vinculadas = 0, manuales = 0;
+            cart = [];
+            p.items.forEach(i => {
+                const cant = parseInt(i.cantidad), precio = parseFloat(i.precio_unitario);
+                const inv = buscarEnInventarioWeb(i);
+                if (inv && parseInt(inv.cantidad_med) >= cant) {
+                    vinculadas++;
+                    cart.push({ id_inventario: inv.id_inventario, codigo: inv.codigo_medicamento || inv.codigo_referencia || inv.codigo_barras || '',
+                        nombre: inv.nom_medicamento, precio: precio, cantidad: cant, stock: inv.cantidad_med, subtotal: Math.round(precio * cant * 100) / 100 });
+                } else {
+                    manuales++;
+                    cart.push({ id_inventario: null, codigo: 'WEB', nombre: i.producto + ' ' + i.presentacion,
+                        precio: precio, cantidad: cant, stock: null, subtotal: Math.round(precio * cant * 100) / 100 });
+                }
+            });
+            if (parseFloat(p.descuento) > 0) {
+                // Cupón usado en la página: se pasa como descuento especial en monto
+                document.getElementById('descEspTipo').value = 'monto';
+                document.getElementById('descEspValor').value = parseFloat(p.descuento);
+                document.getElementById('descEspMotivo').value = 'Cupón web ' + (p.cupon || '');
+            }
+            updateCartDisplay();
+            calculateTotals();
+            const nota = document.getElementById('webOrderNote');
+            nota.innerHTML = '<i class="bi bi-globe2"></i> <strong>Pedido en línea ' + escapeHtml(p.numero) + '</strong> · ' +
+                vinculadas + ' producto(s) vinculados al inventario' +
+                (manuales ? ', <strong>' + manuales + ' como línea manual</strong> (no descuentan inventario: búscalos arriba y quita la línea manual)' : '') +
+                '. Revisa precios y envío antes de guardar.';
+            nota.classList.add('show');
+            document.getElementById('orderModalTitle').textContent = 'Convertir pedido en línea ' + p.numero;
+        }
+
+        // (al cargar la página: ui_feedback.php, que define uiToast, se incluye después de este script)
+        window.addEventListener('DOMContentLoaded', function () {
+            let volver = false;
+            try { volver = sessionStorage.getItem('volverTienda') === '1'; sessionStorage.removeItem('volverTienda'); } catch (e) {}
+            if (volver && !pedidoWebConvertir) { location.href = '../tienda/index.php'; return; }
+            if (pedidoWebConvertir || avisoPedidoWeb) history.replaceState(null, '', 'index.php');
+            if (avisoPedidoWeb) uiToast(avisoPedidoWeb, 'warning', 5000);
+            if (pedidoWebConvertir) convertirPedidoWeb(pedidoWebConvertir);
+        });
 
         if (new URLSearchParams(location.search).get('nueva_venta') === '1') {
             openNewOrder();

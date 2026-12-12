@@ -488,6 +488,7 @@ try {
                 <?php endif; ?>
                 <?php if (in_array($rol_usuario, ['Administrador', 'Mayoreo'])): ?>
                 <li class="nav-item"><a href="../orders/index.php" class="nav-link"><i class="bi bi-clipboard-check"></i> Pedidos</a></li>
+                <li class="nav-item"><a href="../tienda/index.php" class="nav-link"><i class="bi bi-globe2"></i> Tienda en línea</a></li>
                 <?php endif; ?>
                 <?php if ($rol_usuario === 'Administrador'): ?>
                 <li class="nav-item"><a href="../sales/index.php" class="nav-link"><i class="bi bi-shop"></i> Ventas</a></li>

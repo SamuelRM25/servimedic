@@ -2,9 +2,13 @@
 config/database.php
 config/local_database.php
 config/shipping.php
+config/tienda.php
 
 # Logs
 *.log
 
 # Sistema
 .DS_Store
+
+# Fotos subidas desde Tienda en línea
+uploads/

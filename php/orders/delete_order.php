@@ -89,6 +89,11 @@ try {
         $conn->prepare("DELETE FROM contact_log WHERE id_pedido = ?")->execute([$idPedido]);
     } catch (Exception $e) { /* sin tabla contact_log */ }
 
+    // Si venía de la tienda en línea, el pedido web vuelve a quedar sin convertir
+    try {
+        $conn->prepare("UPDATE pedidos_web SET id_pedido = NULL WHERE id_pedido = ?")->execute([$idPedido]);
+    } catch (Exception $e) { /* sin tabla pedidos_web */ }
+
     // Documentos que apuntan a este como cotización de origen
     $conn->prepare("UPDATE pedidos SET cotizacion_origen_id = NULL WHERE cotizacion_origen_id = ?")->execute([$idPedido]);
 
