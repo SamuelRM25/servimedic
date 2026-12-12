@@ -5,17 +5,21 @@
  *   GET  tienda.php?a=catalogo            → { ok, categorias, productos }
  *   POST tienda.php?a=pedido              → { ok, numero, estado, subtotal, descuento, envio, total }
  *   GET  tienda.php?a=estado&numero=XXX   → { ok, estado }
- *   POST tienda.php?a=cupon               → { ok:false } (cupones aún no disponibles)
+ *   POST tienda.php?a=cupon               → { ok, descuento, mensaje }
  *
- * No usa sesión. El sitio nunca manda precios: aquí se recalculan con
- * api/tienda_catalogo.json. Los pedidos aparecen en Pedidos → "En línea".
+ * No usa sesión. El sitio nunca manda precios: aquí se recalculan con el
+ * catálogo del módulo "Tienda en línea" (existencia y precio del inventario,
+ * promociones y cupones). Los pedidos aparecen en ese mismo módulo.
  */
 
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/tienda_web.php';
 
 // Sitios que pueden llamar a esta API (además de los de config/tienda.php, si existe)
 $origenesPermitidos = [
+    'https://clinova.com.gt',
+    'https://www.clinova.com.gt',
     'https://servimedic.com.gt',
     'https://www.servimedic.com.gt',
     'https://clinova.onrender.com',
@@ -59,8 +63,10 @@ try {
     switch ($accion) {
 
         case 'catalogo':
-            $cat = catalogoTiendaWeb();
-            responder(['ok' => true] + $cat);
+            $conn = (new Database())->getConnection();
+            $cat = catalogoTiendaEnVivo($conn, urlBaseSistema(2));
+            unset($cat['presentaciones']);
+            responder(['ok' => true, 'actualizado' => date('c')] + $cat);
 
         case 'estado':
             $numero = strtoupper(texto($_GET['numero'] ?? '', 30));
@@ -81,7 +87,19 @@ try {
             responder(['ok' => true, 'numero' => $numero, 'estado' => estadoPublicoPedidoWeb($pw)]);
 
         case 'cupon':
-            responder(['ok' => false, 'error' => 'Por ahora no hay cupones disponibles.']);
+            $d = json_decode((string) file_get_contents('php://input'), true);
+            if (!is_array($d)) responder(['ok' => false, 'error' => 'Datos inválidos'], 400);
+            $conn = (new Database())->getConnection();
+            $cat = catalogoTiendaEnVivo($conn, urlBaseSistema(2));
+            $sub = 0.0;
+            foreach ((array) ($d['items'] ?? []) as $it) {
+                $pr = $cat['presentaciones'][(string) ($it['presentacion'] ?? '')] ?? null;
+                $cant = max(0, min(99, (int) ($it['cantidad'] ?? 0)));
+                if ($pr) $sub += $pr['precio'] * $cant;
+            }
+            $r = validarCuponTienda($conn, texto($d['codigo'] ?? '', 30), round($sub, 2));
+            unset($r['cupon']);
+            responder($r);
 
         case 'pedido':
             if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
@@ -124,7 +142,8 @@ try {
             if (!$items) responder(['ok' => false, 'error' => 'Tu carrito está vacío.']);
             if (count($items) > 50) responder(['ok' => false, 'error' => 'Demasiados productos en un pedido.']);
 
-            $catalogo = presentacionesTiendaWeb();
+            $conn = (new Database())->getConnection();
+            $catalogo = catalogoTiendaEnVivo($conn, urlBaseSistema(2))['presentaciones'];
             $lineas = [];
             $faltantes = [];
             foreach ($items as $it) {
@@ -133,11 +152,13 @@ try {
                 if ($cant < 1 || $cant > 99) responder(['ok' => false, 'error' => 'Cantidad no válida.']);
                 $pr = $catalogo[$pid] ?? null;
                 if (!$pr || $pr['stock'] === 0) { $faltantes[] = $pid; continue; }
-                if ($pr['stock'] !== null && $cant > $pr['stock']) {
-                    responder(['ok' => false, 'recargar' => true, 'error' => 'Solo hay ' . $pr['stock'] . ' unidad(es) de ' . $pr['producto'] . ' ' . $pr['presentacion'] . '.']);
-                }
                 if (isset($lineas[$pid])) $lineas[$pid]['cantidad'] += $cant;
                 else $lineas[$pid] = $pr + ['id' => $pid, 'cantidad' => $cant];
+            }
+            foreach ($lineas as $l) {
+                if ($l['stock'] !== null && $l['cantidad'] > $l['stock']) {
+                    responder(['ok' => false, 'recargar' => true, 'error' => 'Solo hay ' . $l['stock'] . ' unidad(es) disponibles de ' . $l['producto'] . ' ' . $l['presentacion'] . '.']);
+                }
             }
             if ($faltantes) {
                 responder(['ok' => false, 'recargar' => true, 'error' => 'Algunos productos de tu carrito ya no están disponibles. Revisa tu carrito e intenta de nuevo.']);
@@ -150,12 +171,8 @@ try {
             }
             unset($l);
             $subtotal = round($subtotal, 2);
-            $descuento = 0.0;
             $envio = null;      // se confirma por WhatsApp
-            $total = round($subtotal - $descuento, 2);
-
-            $conn = (new Database())->getConnection();
-            asegurarTablasPedidosWeb($conn);
+            $codigoCupon = strtoupper(texto($d['cupon'] ?? '', 30));
 
             // Límite simple: máximo 5 pedidos por conexión cada 10 minutos
             $ipHash = hash('sha256', ($_SERVER['REMOTE_ADDR'] ?? '') . '|clinova');
@@ -166,6 +183,17 @@ try {
             }
 
             $conn->beginTransaction();
+            $descuento = 0.0;
+            if ($codigoCupon !== '') {
+                $cup = validarCuponTienda($conn, $codigoCupon, $subtotal, true);
+                if (!$cup['ok']) {
+                    $conn->rollBack();
+                    responder(['ok' => false, 'error' => $cup['error']]);
+                }
+                $descuento = $cup['descuento'];
+                $conn->prepare("UPDATE tienda_cupones SET usos = usos + 1 WHERE id_cupon = ?")->execute([$cup['cupon']['id_cupon']]);
+            }
+            $total = round($subtotal - $descuento, 2);
             $numero = generarNumeroPedidoWeb($conn, $cfgTienda['prefijo'] ?? 'CL');
             $stmt = $conn->prepare("
                 INSERT INTO pedidos_web (
@@ -179,17 +207,17 @@ try {
                 $cli['departamento'], $cli['municipio'], $cli['direccion'], $cli['referencias'] ?: null,
                 $cli['nit'], $cli['pago'],
                 texto($d['nota'] ?? '', 500) ?: null,
-                texto($d['cupon'] ?? '', 30) ?: null,
+                $codigoCupon ?: null,
                 $subtotal, $descuento, $envio, $total, $ipHash,
             ]);
             $idPw = (int) $conn->lastInsertId();
 
             $stmt = $conn->prepare("
-                INSERT INTO detalle_pedidos_web (id_pedido_web, presentacion_id, producto, presentacion, cantidad, precio_unitario, subtotal)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO detalle_pedidos_web (id_pedido_web, presentacion_id, inv_clave, producto, presentacion, cantidad, precio_unitario, subtotal)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ");
             foreach ($lineas as $l) {
-                $stmt->execute([$idPw, $l['id'], $l['producto'], $l['presentacion'], $l['cantidad'], $l['precio'], $l['subtotal']]);
+                $stmt->execute([$idPw, $l['id'], $l['inv_clave'], $l['producto'], $l['presentacion'], $l['cantidad'], $l['precio'], $l['subtotal']]);
             }
             $conn->commit();
 

@@ -1012,6 +1012,12 @@ try {
                             <span>Pedidos</span>
                         </a>
                     </li>
+                    <li class="nav-item">
+                        <a href="../tienda/index.php" class="nav-link">
+                            <i class="bi bi-globe2"></i>
+                            <span>Tienda en línea</span>
+                        </a>
+                    </li>
                     <?php endif; ?>
 
                     <?php if (!empty($permisoReportes)): ?>

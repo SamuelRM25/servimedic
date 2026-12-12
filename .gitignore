@@ -9,3 +9,6 @@ config/tienda.php
 
 # Sistema
 .DS_Store
+
+# Fotos subidas desde Tienda en línea
+uploads/
