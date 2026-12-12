@@ -3,6 +3,7 @@ session_start();
 require_once '../../config/database.php';
 require_once '../../includes/functions.php';
 require_once '../../includes/recibos.php';
+require_once '../../includes/tienda_web.php';
 
 // Verificar sesión
 if (!isset($_SESSION['user_id'])) {
@@ -97,6 +98,39 @@ try {
     $cotizaciones = array_values(array_filter($pedidos, fn($p) => $p['es_cotizacion'] && $p['estado_pedido'] !== 'Cancelado' && $p['estado_pedido'] !== 'Completado'));
     $ventas = array_values(array_filter($pedidos, fn($p) => (!$p['es_cotizacion'] || $p['estado_pedido'] === 'Completado') && $p['estado_pedido'] !== 'Cancelado'));
     $cancelados = array_values(array_filter($pedidos, fn($p) => $p['estado_pedido'] === 'Cancelado'));
+
+    // Pedidos de la tienda en línea (sitio web). Las tablas se crean solas.
+    $pedidosWeb = [];
+    try {
+        asegurarTablasPedidosWeb($conn);
+        $pedidosWeb = $conn->query("
+            SELECT pw.*, p.cotizacion_numero, p.es_cotizacion, p.estado_pedido, p.guia_estado,
+                   (SELECT v.numero_venta FROM ventas v WHERE v.id_pedido = pw.id_pedido ORDER BY v.id_venta DESC LIMIT 1) AS numero_venta,
+                   u.nombre AS gestionado_por
+            FROM pedidos_web pw
+            LEFT JOIN pedidos p ON p.id_pedido = pw.id_pedido
+            LEFT JOIN usuarios u ON u.id = pw.id_usuario_gestion
+            ORDER BY pw.fecha_pedido DESC
+            LIMIT 500
+        ")->fetchAll(PDO::FETCH_ASSOC);
+        $itemsWeb = [];
+        if ($pedidosWeb) {
+            $ids = array_map(fn($x) => (int) $x['id_pedido_web'], $pedidosWeb);
+            $in = implode(',', $ids);
+            foreach ($conn->query("SELECT * FROM detalle_pedidos_web WHERE id_pedido_web IN ($in) ORDER BY id_detalle")->fetchAll(PDO::FETCH_ASSOC) as $it) {
+                $itemsWeb[(int) $it['id_pedido_web']][] = $it;
+            }
+        }
+        foreach ($pedidosWeb as &$pwRef) {
+            $pwRef['items'] = $itemsWeb[(int) $pwRef['id_pedido_web']] ?? [];
+            $pwRef['mes'] = fechaGT($pwRef['fecha_pedido'], 'Y-m') ?: '0000-00';
+            $pwRef['estado_publico'] = estadoPublicoPedidoWeb($pwRef);
+            $pwRef['pago_nombre'] = PEDIDO_WEB_PAGOS[$pwRef['metodo_pago']] ?? $pwRef['metodo_pago'];
+        }
+        unset($pwRef);
+    } catch (Exception $e) { error_log('Pedidos web: ' . $e->getMessage()); }
+    $webPendientes = count(array_filter($pedidosWeb, fn($x) => $x['estado'] === 'Pendiente'));
+    $webUltimoId = $pedidosWeb ? max(array_map(fn($x) => (int) $x['id_pedido_web'], $pedidosWeb)) : 0;
 
 } catch (Exception $e) {
     die("Error: " . $e->getMessage());
@@ -964,6 +998,36 @@ try {
                 grid-template-columns: 1fr;
             }
         }
+        /* ============ Pedidos en línea (tienda web) ============ */
+        .tab-count.tab-count-alert { background: #E53E3E; color: #fff; }
+        .tab-count.tab-count-alert.is-zero { background: rgba(0,0,0,.08); color: inherit; }
+        .web-toolbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; padding: .9rem 1rem; border-bottom: 1px solid #EDF2F7; }
+        .web-toolbar .web-hint { margin-left: auto; font-size: .8rem; color: var(--color-text-light, #718096); }
+        .web-chip { border: 1px solid #E2E8F0; background: #fff; border-radius: 999px; padding: .3rem .8rem; font-size: .8rem; cursor: pointer; font-family: inherit; }
+        .web-chip.active { background: #2B6CB0; border-color: #2B6CB0; color: #fff; }
+        .web-chip b { font-weight: 600; margin-left: .25rem; }
+        .web-new-banner { display: none; align-items: center; gap: .75rem; margin: 0 0 1rem; padding: .75rem 1rem; border-radius: 10px; background: #FFF5F5; border: 1px solid #FEB2B2; color: #742A2A; font-size: .9rem; }
+        .web-new-banner.show { display: flex; }
+        .web-new-banner button { margin-left: auto; }
+        .web-estado-select { border: 1px solid #E2E8F0; border-radius: 8px; padding: .25rem .4rem; font-family: inherit; font-size: .8rem; font-weight: 600; cursor: pointer; }
+        .web-estado-select[data-estado="Pendiente"] { background: #FED7D7; color: #742A2A; }
+        .web-estado-select[data-estado="Confirmado"] { background: #BEE3F8; color: #2C5282; }
+        .web-estado-select[data-estado="Enviado"] { background: #E9D8FD; color: #44337A; }
+        .web-estado-select[data-estado="Entregado"] { background: #C6F6D5; color: #22543D; }
+        .web-estado-select[data-estado="Cancelado"] { background: #EDF2F7; color: #4A5568; }
+        .web-row-new td:first-child { box-shadow: inset 4px 0 0 #E53E3E; }
+        .web-link-doc { display: inline-block; margin-top: .2rem; font-size: .75rem; color: #2F855A; font-weight: 600; }
+        .web-items-mini { font-size: .8rem; color: var(--color-text-light, #718096); }
+        .web-detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem 1.25rem; margin-bottom: 1rem; }
+        .web-detail-grid div small { display: block; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--color-text-light, #718096); }
+        .web-detail-grid .full { grid-column: 1 / -1; }
+        .web-detail-table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+        .web-detail-table th, .web-detail-table td { padding: .45rem .5rem; border-bottom: 1px solid #EDF2F7; text-align: left; }
+        .web-detail-table td.num, .web-detail-table th.num { text-align: right; }
+        .web-detail-table tfoot td { font-weight: 600; border-bottom: 0; }
+        .web-order-note { display: none; margin-bottom: 1rem; padding: .7rem .9rem; border-radius: 10px; background: #EBF8FF; border: 1px solid #90CDF4; color: #2A4365; font-size: .85rem; }
+        .web-order-note.show { display: block; }
+        @media (max-width: 640px) { .web-detail-grid { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
@@ -998,6 +1062,14 @@ try {
             </div>
         </div>
 
+        <div class="web-new-banner" id="webNewBanner">
+            <i class="bi bi-bell-fill"></i>
+            <span id="webNewBannerText">Llegaron pedidos nuevos de la tienda en línea.</span>
+            <button type="button" class="btn btn-primary" onclick="sessionStorage.setItem('pendingTab','web'); location.reload();">
+                <i class="bi bi-arrow-clockwise"></i> Ver pedidos
+            </button>
+        </div>
+
         <!-- Tabs -->
         <div class="tabs">
             <button class="tab active" data-tab="cotizaciones" onclick="switchTab('cotizaciones')">
@@ -1012,10 +1084,14 @@ try {
                 <i class="bi bi-x-circle"></i> Cancelados
                 <span class="tab-count"><?php echo count($cancelados); ?></span>
             </button>
+            <button class="tab" data-tab="web" onclick="switchTab('web')" title="Pedidos que llegan desde la tienda del sitio web">
+                <i class="bi bi-globe2"></i> En línea
+                <span class="tab-count tab-count-alert <?php echo $webPendientes ? '' : 'is-zero'; ?>" id="webTabCount"><?php echo $webPendientes; ?></span>
+            </button>
         </div>
 
         <!-- Filtros: mes y pendientes de pago -->
-        <div class="filters-bar">
+        <div class="filters-bar" id="filtersBar">
             <div class="filter-group">
                 <label for="filtroMes"><i class="bi bi-calendar3"></i> Mes</label>
                 <select id="filtroMes" onchange="aplicarFiltros()">
@@ -1308,6 +1384,105 @@ try {
                 </table>
             </div>
         </div>
+
+        <!-- Tabla Pedidos en línea (tienda del sitio web) -->
+        <div class="table-container tab-panel" id="panel-web" style="display: none;">
+            <div class="web-toolbar">
+                <?php
+                $conteoWeb = array_count_values(array_column($pedidosWeb, 'estado'));
+                $chipsWeb = ['activos' => 'Por atender', 'Pendiente' => 'Pendientes', 'Confirmado' => 'Confirmados', 'Enviado' => 'Enviados', 'Entregado' => 'Entregados', 'Cancelado' => 'Cancelados', '' => 'Todos'];
+                foreach ($chipsWeb as $val => $label):
+                    $n = $val === '' ? count($pedidosWeb) : ($val === 'activos'
+                        ? (($conteoWeb['Pendiente'] ?? 0) + ($conteoWeb['Confirmado'] ?? 0) + ($conteoWeb['Enviado'] ?? 0))
+                        : ($conteoWeb[$val] ?? 0));
+                ?>
+                <button type="button" class="web-chip <?php echo $val === 'activos' ? 'active' : ''; ?>" data-web-filtro="<?php echo $val; ?>" onclick="filtrarWeb('<?php echo $val; ?>')">
+                    <?php echo $label; ?><b><?php echo $n; ?></b>
+                </button>
+                <?php endforeach; ?>
+                <span class="web-hint"><i class="bi bi-arrow-repeat"></i> Se revisan pedidos nuevos cada minuto</span>
+            </div>
+            <div class="table-wrapper">
+                <table>
+                    <thead>
+                        <tr>
+                            <th># Pedido</th>
+                            <th>Fecha</th>
+                            <th>Cliente</th>
+                            <th>Entrega</th>
+                            <th>Productos</th>
+                            <th>Pago</th>
+                            <th>Total</th>
+                            <th>Estado</th>
+                            <th>Acciones</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php if (!$pedidosWeb): ?>
+                        <tr class="empty-row"><td colspan="9">Aún no han llegado pedidos de la tienda en línea</td></tr>
+                        <?php endif; ?>
+                        <?php foreach ($pedidosWeb as $w):
+                            $nItems = array_sum(array_map(fn($i) => (int) $i['cantidad'], $w['items']));
+                        ?>
+                        <tr class="web-row <?php echo $w['estado'] === 'Pendiente' ? 'web-row-new' : ''; ?>" data-web-id="<?php echo (int) $w['id_pedido_web']; ?>" data-estado="<?php echo htmlspecialchars($w['estado']); ?>">
+                            <td><strong><?php echo htmlspecialchars($w['numero']); ?></strong></td>
+                            <td><?php echo fechaGT($w['fecha_pedido']); ?></td>
+                            <td>
+                                <strong><?php echo htmlspecialchars($w['cliente_nombre']); ?></strong><br>
+                                <small><i class="bi bi-whatsapp"></i> <?php echo htmlspecialchars(preg_replace('/(\d{4})(\d{4})/', '$1-$2', $w['cliente_telefono'])); ?></small>
+                            </td>
+                            <td><?php echo htmlspecialchars($w['municipio'] . ', ' . $w['departamento']); ?></td>
+                            <td>
+                                <span class="web-items-mini"><?php echo $nItems; ?> unidad<?php echo $nItems === 1 ? '' : 'es'; ?></span><br>
+                                <small><?php echo htmlspecialchars(implode(', ', array_map(fn($i) => $i['cantidad'] . '× ' . $i['producto'], array_slice($w['items'], 0, 2))) . (count($w['items']) > 2 ? '…' : '')); ?></small>
+                            </td>
+                            <td><small><?php echo htmlspecialchars($w['pago_nombre']); ?></small></td>
+                            <td><strong>Q<?php echo number_format($w['total'], 2); ?></strong></td>
+                            <td>
+                                <select class="web-estado-select" data-estado="<?php echo htmlspecialchars($w['estado']); ?>" onchange="cambiarEstadoWeb(<?php echo (int) $w['id_pedido_web']; ?>, this)" aria-label="Estado del pedido">
+                                    <?php foreach (PEDIDO_WEB_ESTADOS as $est): ?>
+                                    <option value="<?php echo $est; ?>" <?php echo $est === $w['estado'] ? 'selected' : ''; ?>><?php echo $est; ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <?php if ($w['id_pedido']): ?>
+                                <br><span class="web-link-doc"><i class="bi bi-link-45deg"></i> <?php echo htmlspecialchars($w['numero_venta'] ?: ($w['cotizacion_numero'] ?: ('Doc. #' . $w['id_pedido']))); ?></span>
+                                <?php endif; ?>
+                            </td>
+                            <td>
+                                <div class="action-group">
+                                    <button class="act-btn" title="Ver detalle" onclick="verPedidoWeb(<?php echo (int) $w['id_pedido_web']; ?>)">
+                                        <i class="bi bi-eye"></i>
+                                    </button>
+                                    <button class="act-btn" title="Escribir al cliente por WhatsApp" onclick="whatsappPedidoWeb(<?php echo (int) $w['id_pedido_web']; ?>)">
+                                        <i class="bi bi-whatsapp"></i>
+                                    </button>
+                                    <?php if (!$w['id_pedido'] && $w['estado'] !== 'Cancelado'): ?>
+                                    <button class="act-btn act-success" title="Convertir en venta o cotización" onclick="convertirPedidoWeb(<?php echo (int) $w['id_pedido_web']; ?>)">
+                                        <i class="bi bi-cart-plus"></i>
+                                    </button>
+                                    <?php endif; ?>
+                                </div>
+                            </td>
+                        </tr>
+                        <?php endforeach; ?>
+                        <tr class="empty-row web-filter-empty" style="display:none;"><td colspan="9">No hay pedidos en línea con este estado</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: Detalle de pedido en línea -->
+    <div class="modal-overlay" id="webDetailModal">
+        <div class="modal" style="max-width:640px;">
+            <div class="modal-header">
+                <h2 class="modal-title" id="webDetailTitle">Pedido en línea</h2>
+                <button class="modal-close" onclick="closeModal('webDetailModal')">
+                    <i class="bi bi-x-lg"></i>
+                </button>
+            </div>
+            <div class="modal-body" id="webDetailBody"></div>
+        </div>
     </div>
 
     <!-- New / Edit Order Modal -->
@@ -1322,6 +1497,7 @@ try {
             <div class="modal-body">
                 <form id="orderForm">
                     <input type="hidden" name="id_pedido" id="id_pedido">
+                    <div class="web-order-note" id="webOrderNote"></div>
 
                     <!-- Tipo de documento: Cotización vs Venta directa -->
                     <div class="tipo-toggle" id="tipoToggle">
@@ -1845,8 +2021,12 @@ try {
         const tabsData = {
             cotizaciones: <?php echo json_encode($cotizaciones); ?>,
             ventas: <?php echo json_encode($ventas); ?>,
-            cancelados: <?php echo json_encode($cancelados); ?>
+            cancelados: <?php echo json_encode($cancelados); ?>,
+            web: <?php echo json_encode($pedidosWeb); ?>
         };
+        let webOrderId = null;          // pedido en línea que se está convirtiendo
+        let webUltimoId = <?php echo (int) $webUltimoId; ?>;
+        let webFiltro = 'activos';
 
         let cart = [];
         let currentTipo = 'cotizacion';
@@ -1886,6 +2066,9 @@ try {
             document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
             document.querySelectorAll('.tab-panel').forEach(p => p.style.display = 'none');
             document.getElementById('panel-' + tab).style.display = '';
+            // Los filtros de mes / crédito / COD no aplican a los pedidos en línea
+            document.getElementById('filtersBar').style.display = tab === 'web' ? 'none' : '';
+            if (tab === 'web') filtrarWeb(webFiltro);
             aplicarFiltros();
         }
 
@@ -2034,6 +2217,16 @@ try {
                 document.getElementById('statValue2').textContent = fmtQ2(montoFiltro);
                 document.getElementById('statLabel3').textContent = (filtroCOD ? 'Por cobrar (Pendiente COD)' : 'Por cobrar (Pendiente Crédito)') + sufijoMes;
                 document.getElementById('statValue3').textContent = fmtQ2(montoPend) + ' · ' + pendientes.length;
+            } else if (tab === 'web') {
+                const web = tabsData.web || [];
+                const activos = web.filter(p => p.estado !== 'Cancelado');
+                const porAtender = web.filter(p => ['Pendiente', 'Confirmado', 'Enviado'].includes(p.estado));
+                document.getElementById('statLabel1').textContent = 'Pedidos en línea sin atender';
+                document.getElementById('statValue1').textContent = web.filter(p => p.estado === 'Pendiente').length;
+                document.getElementById('statLabel2').textContent = 'Monto por atender';
+                document.getElementById('statValue2').textContent = fmtQ2(porAtender.reduce((s, p) => s + parseFloat(p.total), 0));
+                document.getElementById('statLabel3').textContent = 'Pedidos en línea (sin cancelados)';
+                document.getElementById('statValue3').textContent = activos.length + ' · ' + fmtQ2(activos.reduce((s, p) => s + parseFloat(p.total), 0));
             } else {
                 document.getElementById('statLabel1').textContent = 'Total Cancelados' + sufijoMes;
                 document.getElementById('statValue1').textContent = list.length;
@@ -2324,6 +2517,8 @@ try {
         // ============ Modal Nuevo / Editar ============
         function openNewOrder() {
             editingId = null;
+            webOrderId = null;
+            document.getElementById('webOrderNote').classList.remove('show');
             document.getElementById('orderForm').reset();
             document.getElementById('id_pedido').value = '';
             clienteSearchResults.classList.remove('show');
@@ -2402,6 +2597,8 @@ try {
             document.getElementById('id_sucursal').disabled = false;
             document.getElementById('tipoToggle').style.display = '';
             editingId = null;
+            webOrderId = null;
+            document.getElementById('webOrderNote').classList.remove('show');
         }
 
         function closeModal(id) {
@@ -2420,6 +2617,7 @@ try {
             const formData = new FormData(this);
             const data = {
                 id_pedido: formData.get('id_pedido') || null,
+                id_pedido_web: webOrderId,
                 es_cotizacion: currentTipo === 'cotizacion',
                 id_cliente: formData.get('id_cliente') || null,
                 cliente_nombre: formData.get('cliente_nombre'),
@@ -3087,6 +3285,209 @@ try {
                 total: parseFloat(pedido.total)
             });
         }
+
+        // ============ Pedidos en línea (tienda del sitio web) ============
+        function pedidoWeb(id) { return (tabsData.web || []).find(p => p.id_pedido_web == id); }
+
+        function telWeb(t) { return String(t || '').replace(/(\d{4})(\d{4})/, '$1-$2'); }
+
+        function filtrarWeb(filtro) {
+            webFiltro = filtro;
+            document.querySelectorAll('.web-chip').forEach(c => c.classList.toggle('active', c.dataset.webFiltro === filtro));
+            let visibles = 0;
+            document.querySelectorAll('#panel-web tr.web-row').forEach(tr => {
+                const e = tr.dataset.estado;
+                const ok = filtro === '' || (filtro === 'activos' ? ['Pendiente', 'Confirmado', 'Enviado'].includes(e) : e === filtro);
+                tr.style.display = ok ? '' : 'none';
+                if (ok) visibles++;
+            });
+            const vacio = document.querySelector('#panel-web .web-filter-empty');
+            if (vacio) vacio.style.display = (visibles === 0 && (tabsData.web || []).length) ? '' : 'none';
+            try { sessionStorage.setItem('pedidosWebFiltro', filtro); } catch (e) {}
+        }
+
+        function actualizarContadorWeb() {
+            const n = (tabsData.web || []).filter(p => p.estado === 'Pendiente').length;
+            const b = document.getElementById('webTabCount');
+            b.textContent = n;
+            b.classList.toggle('is-zero', n === 0);
+        }
+
+        async function cambiarEstadoWeb(id, sel) {
+            const p = pedidoWeb(id);
+            const anterior = p ? p.estado : sel.dataset.estado;
+            const estado = sel.value;
+            if (estado === 'Cancelado') {
+                const ok = await uiConfirm('¿Cancelar el pedido en línea ' + (p ? p.numero : '') + '? El cliente lo verá como cancelado en "Mis pedidos".', { danger: true });
+                if (!ok) { sel.value = anterior; return; }
+            }
+            try {
+                const r = await fetch('web_orders.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ accion: 'estado', id: id, estado: estado })
+                }).then(r => r.json());
+                if (!r.success) throw new Error(r.message || 'No se pudo actualizar');
+                if (p) p.estado = estado;
+                sel.dataset.estado = estado;
+                const tr = sel.closest('tr');
+                tr.dataset.estado = estado;
+                tr.classList.toggle('web-row-new', estado === 'Pendiente');
+                actualizarContadorWeb();
+                updateStats('web');
+                uiToast(r.message, 'success');
+            } catch (e) {
+                sel.value = anterior;
+                uiToast('Error: ' + e.message, 'error', 5000);
+            }
+        }
+
+        function verPedidoWeb(id) {
+            const p = pedidoWeb(id);
+            if (!p) return;
+            const fecha = parseFechaUtc(p.fecha_pedido);
+            const fechaTxt = !fecha ? p.fecha_pedido : fecha.toLocaleString('es-GT', { timeZone: 'America/Guatemala', dateStyle: 'medium', timeStyle: 'short' });
+            const envio = p.envio === null ? 'Por confirmar' : (parseFloat(p.envio) === 0 ? 'Gratis' : fmtQ2(parseFloat(p.envio)));
+            const doc = p.id_pedido ? (p.numero_venta || p.cotizacion_numero || ('Doc. #' + p.id_pedido)) : '';
+            document.getElementById('webDetailTitle').innerHTML = '<i class="bi bi-globe2"></i> Pedido ' + escapeHtml(p.numero);
+            document.getElementById('webDetailBody').innerHTML = `
+                <div class="web-detail-grid">
+                    <div><small>Cliente</small><strong>${escapeHtml(p.cliente_nombre)}</strong></div>
+                    <div><small>WhatsApp</small>${escapeHtml(telWeb(p.cliente_telefono))}</div>
+                    <div><small>Fecha</small>${escapeHtml(fechaTxt)}</div>
+                    <div><small>Estado</small>${escapeHtml(p.estado)}${doc ? ' · <span class="web-link-doc"><i class="bi bi-link-45deg"></i> ' + escapeHtml(doc) + '</span>' : ''}</div>
+                    <div class="full"><small>Entrega</small>${escapeHtml(p.direccion)}, ${escapeHtml(p.municipio)}, ${escapeHtml(p.departamento)}${p.referencias ? '<br><em>Ref.: ' + escapeHtml(p.referencias) + '</em>' : ''}</div>
+                    <div><small>Pago</small>${escapeHtml(p.pago_nombre)}</div>
+                    <div><small>NIT</small>${escapeHtml(p.nit)}</div>
+                    ${p.cliente_correo ? '<div class="full"><small>Correo</small>' + escapeHtml(p.cliente_correo) + '</div>' : ''}
+                    ${p.nota ? '<div class="full"><small>Nota del cliente</small>' + escapeHtml(p.nota) + '</div>' : ''}
+                    ${p.gestionado_por ? '<div class="full"><small>Gestionado por</small>' + escapeHtml(p.gestionado_por) + '</div>' : ''}
+                </div>
+                <table class="web-detail-table">
+                    <thead><tr><th>Producto</th><th class="num">Cant.</th><th class="num">Precio</th><th class="num">Subtotal</th></tr></thead>
+                    <tbody>
+                        ${p.items.map(i => `<tr><td>${escapeHtml(i.producto)}<br><small>${escapeHtml(i.presentacion)}</small></td><td class="num">${i.cantidad}</td><td class="num">${fmtQ2(parseFloat(i.precio_unitario))}</td><td class="num">${fmtQ2(parseFloat(i.subtotal))}</td></tr>`).join('')}
+                    </tbody>
+                    <tfoot>
+                        <tr><td colspan="3">Subtotal</td><td class="num">${fmtQ2(parseFloat(p.subtotal))}</td></tr>
+                        ${parseFloat(p.descuento) > 0 ? `<tr><td colspan="3">Descuento${p.cupon ? ' (' + escapeHtml(p.cupon) + ')' : ''}</td><td class="num">− ${fmtQ2(parseFloat(p.descuento))}</td></tr>` : ''}
+                        <tr><td colspan="3">Envío</td><td class="num">${envio}</td></tr>
+                        <tr><td colspan="3">Total</td><td class="num">${fmtQ2(parseFloat(p.total))}</td></tr>
+                    </tfoot>
+                </table>
+                <div style="display:flex; gap:.5rem; justify-content:flex-end; margin-top:1.25rem; flex-wrap:wrap;">
+                    <button type="button" class="btn btn-secondary" onclick="whatsappPedidoWeb(${p.id_pedido_web})"><i class="bi bi-whatsapp"></i> WhatsApp</button>
+                    ${!p.id_pedido && p.estado !== 'Cancelado' ? `<button type="button" class="btn btn-primary" onclick="closeModal('webDetailModal'); convertirPedidoWeb(${p.id_pedido_web})"><i class="bi bi-cart-plus"></i> Convertir en venta</button>` : ''}
+                </div>`;
+            document.getElementById('webDetailModal').classList.add('show');
+        }
+
+        function whatsappPedidoWeb(id) {
+            const p = pedidoWeb(id);
+            if (!p) return;
+            const nombre = (p.cliente_nombre || '').split(' ')[0];
+            const lineas = p.items.map(i => `• ${i.cantidad} × ${i.producto} (${i.presentacion})`).join('\n');
+            const msg = `Hola ${nombre}, te saludamos de CLINOVA. Recibimos tu pedido *${p.numero}*:\n${lineas}\n\nTotal: ${fmtQ2(parseFloat(p.total))}\n\n`;
+            abrirWhatsApp(p.cliente_telefono, msg);
+        }
+
+        // Busca el medicamento del inventario que corresponde a una línea del pedido web.
+        // Solo se vincula si hay una única coincidencia clara; si no, queda como línea manual.
+        function normTxt(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim(); }
+        function buscarEnInventarioWeb(item) {
+            const prod = normTxt(item.producto);
+            if (prod.length < 3) return null;
+            let cands = inventario.filter(i => {
+                const nom = normTxt(i.nom_medicamento);
+                return nom.includes(prod) || (nom.length >= 4 && prod.includes(nom));
+            });
+            if (cands.length > 1) {
+                // desempatar por la presentación (p. ej. "10 ml")
+                const pres = normTxt(item.presentacion);
+                const porPres = cands.filter(i => pres && (normTxt(i.presentacion_med).includes(pres) || normTxt(i.nom_medicamento).includes(pres)));
+                if (porPres.length === 1) cands = porPres;
+            }
+            return cands.length === 1 ? cands[0] : null;
+        }
+
+        function convertirPedidoWeb(id) {
+            const p = pedidoWeb(id);
+            if (!p) return;
+            if (p.id_pedido) { uiToast('Este pedido ya fue convertido', 'warning'); return; }
+            openNewOrder();
+            webOrderId = p.id_pedido_web;
+            setTipo('venta');
+
+            document.getElementById('cliente_nombre').value = p.cliente_nombre;
+            document.getElementById('cliente_telefono').value = p.cliente_telefono;
+            document.getElementById('cliente_direccion').value =
+                p.direccion + ', ' + p.municipio + ', ' + p.departamento + (p.referencias ? ' (Ref.: ' + p.referencias + ')' : '');
+            // Si el cliente ya está registrado (mismo teléfono), vincularlo
+            const reg = clientesData.find(c => String(c.telefono || '').replace(/\D/g, '').slice(-8) === p.cliente_telefono);
+            if (reg) { idClienteHidden.value = reg.id_cliente; clienteVinculoNota.classList.add('show'); }
+            const cond = document.getElementById('condiciones_pago');
+            if (cond) cond.value = 'Pedido en línea ' + p.numero + ' · ' + p.pago_nombre + (p.nit && p.nit !== 'CF' ? ' · NIT ' + p.nit : '');
+            document.getElementById('tipo_documento').value = (p.nit && p.nit !== 'CF') ? 'Factura' : 'Nota de Envío';
+            const metodo = { efectivo: 'COD', transferencia: 'Transferencia', tarjeta: 'Tarjeta' }[p.metodo_pago] || 'COD';
+            document.getElementById('metodoPago').value = metodo;
+
+            let vinculadas = 0, manuales = 0;
+            cart = [];
+            p.items.forEach(i => {
+                const cant = parseInt(i.cantidad);
+                const precio = parseFloat(i.precio_unitario);
+                const inv = buscarEnInventarioWeb(i);
+                if (inv && parseInt(inv.cantidad_med) >= cant) {
+                    vinculadas++;
+                    cart.push({
+                        id_inventario: inv.id_inventario,
+                        codigo: inv.codigo_medicamento || inv.codigo_referencia || inv.codigo_barras || '',
+                        nombre: inv.nom_medicamento,
+                        precio: precio, cantidad: cant, stock: inv.cantidad_med,
+                        subtotal: Math.round(precio * cant * 100) / 100
+                    });
+                } else {
+                    manuales++;
+                    cart.push({
+                        id_inventario: null, codigo: 'WEB',
+                        nombre: i.producto + ' ' + i.presentacion,
+                        precio: precio, cantidad: cant, stock: null,
+                        subtotal: Math.round(precio * cant * 100) / 100
+                    });
+                }
+            });
+            updateCartDisplay();
+            calculateTotals();
+
+            const nota = document.getElementById('webOrderNote');
+            nota.innerHTML = '<i class="bi bi-globe2"></i> <strong>Pedido en línea ' + escapeHtml(p.numero) + '</strong> · ' +
+                vinculadas + ' producto(s) vinculados al inventario' +
+                (manuales ? ', <strong>' + manuales + ' como línea manual</strong> (no descuentan inventario: búscalos arriba y quita la línea manual si quieres descontarlos)' : '') +
+                '. Revisa precios y envío antes de guardar.';
+            nota.classList.add('show');
+            document.getElementById('orderModalTitle').textContent = 'Convertir pedido en línea ' + p.numero;
+        }
+
+        // Aviso de pedidos nuevos (cada minuto)
+        async function revisarPedidosWeb() {
+            try {
+                const r = await fetch('web_orders.php?accion=contar', { cache: 'no-store' }).then(r => r.json());
+                if (!r.success) return;
+                const b = document.getElementById('webTabCount');
+                b.textContent = r.pendientes;
+                b.classList.toggle('is-zero', r.pendientes === 0);
+                if (r.ultimo_id > webUltimoId) {
+                    const nuevos = r.ultimo_id - webUltimoId;
+                    document.getElementById('webNewBannerText').textContent =
+                        nuevos === 1 ? 'Llegó un pedido nuevo de la tienda en línea.' : 'Llegaron pedidos nuevos de la tienda en línea.';
+                    document.getElementById('webNewBanner').classList.add('show');
+                    document.title = '(' + r.pendientes + ') Pedidos y Cotizaciones - CLINOVA';
+                }
+            } catch (e) { /* sin conexión: se reintenta en el siguiente ciclo */ }
+        }
+        setInterval(revisarPedidosWeb, 60000);
+        try { webFiltro = sessionStorage.getItem('pedidosWebFiltro') ?? 'activos'; } catch (e) {}
+        filtrarWeb(webFiltro);
 
         (function restaurarFiltros() {
             try {

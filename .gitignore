@@ -2,6 +2,7 @@
 config/database.php
 config/local_database.php
 config/shipping.php
+config/tienda.php
 
 # Logs
 *.log

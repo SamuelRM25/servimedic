@@ -2,6 +2,7 @@
 session_start();
 require_once '../../config/database.php';
 require_once '../../includes/functions.php';
+require_once '../../includes/tienda_web.php';
 
 header('Content-Type: application/json');
 
@@ -45,6 +46,19 @@ try {
     // Descuento especial (precio especial para el cliente): SÍ se rebaja del total.
     // (la migración va antes de la transacción: un ALTER TABLE la cerraría)
     asegurarColumnasDescuentoEspecial($conn);
+
+    // Pedido de la tienda en línea que se está convirtiendo (pestaña "En línea")
+    $idPedidoWeb = !empty($data['id_pedido_web']) ? (int) $data['id_pedido_web'] : null;
+    if ($idPedidoWeb) {
+        asegurarTablasPedidosWeb($conn);
+        $stmt = $conn->prepare("SELECT id_pedido, estado FROM pedidos_web WHERE id_pedido_web = ?");
+        $stmt->execute([$idPedidoWeb]);
+        $pw = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$pw) throw new Exception('Pedido en línea no encontrado');
+        if ($pw['id_pedido']) throw new Exception('Este pedido en línea ya fue convertido');
+        if ($pw['estado'] === 'Cancelado') throw new Exception('Este pedido en línea está cancelado');
+    }
+
     $esp = calcularDescuentoEspecial(
         $subtotal,
         (string) ($data['descuento_especial_tipo'] ?? 'porcentaje'),
@@ -281,6 +295,17 @@ try {
 
         $stmtUpdatePedido = $conn->prepare("UPDATE pedidos SET id_venta = ? WHERE id_pedido = ?");
         $stmtUpdatePedido->execute([$idVenta, $idPedido]);
+    }
+
+    if ($idPedidoWeb) {
+        $stmt = $conn->prepare("
+            UPDATE pedidos_web
+            SET id_pedido = ?, id_usuario_gestion = ?,
+                estado = IF(estado = 'Pendiente', 'Confirmado', estado)
+            WHERE id_pedido_web = ? AND id_pedido IS NULL
+        ");
+        $stmt->execute([$idPedido, $_SESSION['user_id'], $idPedidoWeb]);
+        if (!$stmt->rowCount()) throw new Exception('Este pedido en línea ya fue convertido');
     }
 
     $conn->commit();
