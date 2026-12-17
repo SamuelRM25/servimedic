@@ -1,4 +1,7 @@
 <?php
+// Permisos especiales por usuario (Auditoría y Eliminar)
+require_once __DIR__ . '/permisos.php';
+
 function sanitize_input($data) {
     $data = trim($data);
     $data = stripslashes($data);

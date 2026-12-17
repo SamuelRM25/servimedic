@@ -1,7 +1,7 @@
 <?php
 /**
  * CLINOVA - Auditoría: consulta de todos los movimientos registrados.
- * Solo Administradores.
+ * Solo los usuarios de USUARIOS_AUDITORIA (includes/permisos.php).
  */
 session_start();
 require_once '../../config/database.php';
@@ -11,7 +11,7 @@ if (!isset($_SESSION['user_id'])) {
     header("Location: ../../index.php");
     exit();
 }
-if (($_SESSION['rol'] ?? '') !== 'Administrador') {
+if (!puedeVerAuditoria()) {
     header("Location: ../dashboard/index.php");
     exit();
 }

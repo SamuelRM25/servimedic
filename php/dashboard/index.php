@@ -1029,7 +1029,7 @@ try {
                     </li>
                     <?php endif; ?>
 
-                    <?php if ($rol_usuario === 'Administrador'): ?>
+                    <?php if (puedeVerAuditoria()): ?>
                     <li class="nav-item">
                         <a href="../auditoria/index.php" class="nav-link">
                             <i class="bi bi-shield-check"></i>

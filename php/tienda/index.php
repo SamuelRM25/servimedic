@@ -556,6 +556,7 @@ try {
 </div>
 
 <script>
+    const PUEDE_ELIMINAR = <?= puedeEliminar() ? 'true' : 'false' ?>;
     const PEDIDOS = <?php echo json_encode($pedidos, JSON_UNESCAPED_UNICODE); ?>;
     const PRODUCTOS = <?php echo json_encode($productos, JSON_UNESCAPED_UNICODE); ?>;
     const CATEGORIAS = <?php echo json_encode($categorias, JSON_UNESCAPED_UNICODE); ?>;
@@ -758,7 +759,7 @@ try {
                     <label class="switch" title="Mostrar u ocultar en la página"><input type="checkbox" ${+p.publicado ? 'checked' : ''} onchange="publicar(${p.id_producto}, this)"><span class="track"></span></label>
                     <div class="act">
                         <button class="act-btn" title="Editar" onclick="abrirProducto(${p.id_producto})"><i class="bi bi-pencil"></i></button>
-                        <button class="act-btn danger" title="Quitar de la tienda" onclick="eliminarProducto(${p.id_producto})"><i class="bi bi-trash"></i></button>
+                        ${PUEDE_ELIMINAR ? `<button class="act-btn danger" title="Quitar de la tienda" onclick="eliminarProducto(${p.id_producto})"><i class="bi bi-trash"></i></button>` : ''}
                     </div>
                 </div>
             </div>`;
@@ -889,7 +890,7 @@ try {
             const n = PRODUCTOS.filter(p => p.id_categoria == c.id_categoria).length;
             return `<div class="cat-item"><span class="cat-dot" style="background:${esc(c.color)}"></span><div style="flex:1;"><strong>${esc(c.nombre)}</strong>${+c.activa ? '' : ' <span class="badge b-off">Inactiva</span>'}<br><small>${n} producto${n === 1 ? '' : 's'}${c.descripcion ? ' · ' + esc(c.descripcion) : ''}</small></div>
                 <button class="act-btn" title="Editar" onclick="editarCategoria(${c.id_categoria})"><i class="bi bi-pencil"></i></button>
-                <button class="act-btn danger" title="Eliminar" onclick="eliminarCategoria(${c.id_categoria})"><i class="bi bi-trash"></i></button></div>`;
+                ${PUEDE_ELIMINAR ? `<button class="act-btn danger" title="Eliminar" onclick="eliminarCategoria(${c.id_categoria})"><i class="bi bi-trash"></i></button>` : ''}</div>`;
         }).join('') : '<p style="color:var(--muted);font-size:.85rem;">Aún no hay categorías.</p>';
     }
     function limpiarCategoria() { document.getElementById('catForm').reset(); document.getElementById('cId').value = ''; document.getElementById('catFormTitulo').textContent = 'Nueva categoría'; }
@@ -935,7 +936,7 @@ try {
                 <label class="switch" title="Activar / desactivar"><input type="checkbox" ${+c.activo ? 'checked' : ''} onchange="accion('cupon_activo', {id:${c.id_cupon}, activo:this.checked?1:0}, 'cupones')"><span class="track"></span></label>
                 <button class="act-btn" title="Copiar código" onclick="navigator.clipboard.writeText('${esc(c.codigo)}').then(()=>uiToast('Código copiado','success'))"><i class="bi bi-clipboard"></i></button>
                 <button class="act-btn" title="Editar" onclick="abrirCupon(${c.id_cupon})"><i class="bi bi-pencil"></i></button>
-                <button class="act-btn danger" title="Eliminar" onclick="eliminarCupon(${c.id_cupon})"><i class="bi bi-trash"></i></button>
+                ${PUEDE_ELIMINAR ? `<button class="act-btn danger" title="Eliminar" onclick="eliminarCupon(${c.id_cupon})"><i class="bi bi-trash"></i></button>` : ''}
             </div></td></tr>`).join('')
             : '<tr class="empty"><td colspan="7"><i class="bi bi-ticket-perforated" style="font-size:1.6rem;display:block;"></i>Aún no hay cupones</td></tr>';
     }
@@ -977,7 +978,7 @@ try {
             <td><div class="act">
                 <label class="switch" title="Activar / pausar"><input type="checkbox" ${+m.activa ? 'checked' : ''} onchange="accion('promo_activa', {id:${m.id_promocion}, activa:this.checked?1:0}, 'promos')"><span class="track"></span></label>
                 <button class="act-btn" title="Editar" onclick="abrirPromo(${m.id_promocion})"><i class="bi bi-pencil"></i></button>
-                <button class="act-btn danger" title="Eliminar" onclick="eliminarPromo(${m.id_promocion})"><i class="bi bi-trash"></i></button>
+                ${PUEDE_ELIMINAR ? `<button class="act-btn danger" title="Eliminar" onclick="eliminarPromo(${m.id_promocion})"><i class="bi bi-trash"></i></button>` : ''}
             </div></td></tr>`).join('')
             : '<tr class="empty"><td colspan="6"><i class="bi bi-megaphone" style="font-size:1.6rem;display:block;"></i>Aún no hay promociones</td></tr>';
     }

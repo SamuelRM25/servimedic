@@ -960,7 +960,7 @@ $apellido_usuario = $_SESSION['apellido'] ?? '';
                                     title="Trasladar">
                                     <i class="bi bi-arrow-left-right"></i>
                                 </button>
-                                <?php if ($userRole === 'Administrador'): ?>
+                                <?php if ($userRole === 'Administrador' && puedeEliminar()): ?>
                                 <button class="action-btn action-btn-delete delete-btn" 
                                     data-id="<?php echo $med['id_inventario']; ?>"
                                     title="Eliminar">

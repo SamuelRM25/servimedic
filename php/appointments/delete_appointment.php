@@ -4,6 +4,8 @@ require_once '../../config/database.php';
 require_once '../../includes/functions.php';
 
 verify_session();
+require_once __DIR__ . '/../../includes/permisos.php';
+exigirPermisoEliminar('json_status');
 
 // Get the JSON data from the request
 $data = json_decode(file_get_contents('php://input'), true);

@@ -221,6 +221,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         cancelButtonColor: '#3085d6',
                         denyButtonColor: '#198754',
                         confirmButtonText: 'Eliminar',
+                        showConfirmButton: <?= puedeEliminar() ? 'true' : 'false' ?>,
                         cancelButtonText: 'Cerrar',
                         denyButtonText: 'Editar'
                     }).then((result) => {

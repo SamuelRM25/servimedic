@@ -7,6 +7,7 @@ session_start();
 require_once '../../config/database.php';
 require_once '../../includes/functions.php';
 require_once '../../includes/tienda_web.php';
+require_once __DIR__ . '/../../includes/permisos.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -196,6 +197,7 @@ try {
             salir(['success' => true, 'message' => !empty($d['publicado']) ? 'Producto publicado en la página' : 'Producto oculto de la página']);
 
         case 'producto_eliminar':
+            exigirPermisoEliminar('json');
             $st = $conn->prepare("SELECT foto FROM tienda_productos WHERE id_producto = ?");
             $st->execute([(int) ($d['id'] ?? 0)]);
             $foto = $st->fetchColumn();
@@ -221,6 +223,7 @@ try {
             salir(['success' => true, 'message' => 'Categoría guardada']);
 
         case 'categoria_eliminar':
+            exigirPermisoEliminar('json');
             $id = (int) ($d['id'] ?? 0);
             $conn->prepare("UPDATE tienda_productos SET id_categoria = NULL WHERE id_categoria = ?")->execute([$id]);
             $conn->prepare("DELETE FROM tienda_promociones WHERE alcance = 'categoria' AND id_categoria = ?")->execute([$id]);
@@ -253,6 +256,7 @@ try {
             salir(['success' => true, 'message' => !empty($d['activo']) ? 'Cupón activado' : 'Cupón desactivado']);
 
         case 'cupon_eliminar':
+            exigirPermisoEliminar('json');
             $conn->prepare("DELETE FROM tienda_cupones WHERE id_cupon = ?")->execute([(int) ($d['id'] ?? 0)]);
             salir(['success' => true, 'message' => 'Cupón eliminado']);
 
@@ -284,6 +288,7 @@ try {
             salir(['success' => true, 'message' => !empty($d['activa']) ? 'Promoción activada' : 'Promoción pausada']);
 
         case 'promo_eliminar':
+            exigirPermisoEliminar('json');
             $conn->prepare("DELETE FROM tienda_promociones WHERE id_promocion = ?")->execute([(int) ($d['id'] ?? 0)]);
             salir(['success' => true, 'message' => 'Promoción eliminada']);
 

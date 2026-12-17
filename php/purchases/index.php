@@ -1175,7 +1175,7 @@ unset($_SESSION['message'], $_SESSION['message_type'], $_SESSION['recibo_nuevo']
                                         <button type="button" class="pc-icon pc-receipt" title="Comprobantes de pago (ver / imprimir)" onclick="event.stopPropagation(); Recibos.listar({ tipo: 'proveedor', ref: <?php echo $refJs; ?> })">
                                             <i class="bi bi-receipt"></i>
                                         </button>
-                                        <?php if ($userRole === 'Administrador'): ?>
+                                        <?php if ($userRole === 'Administrador' && puedeEliminar()): ?>
                                         <button type="button" class="pc-icon pc-delete" title="Eliminar compra" onclick="event.stopPropagation(); eliminarCompra(<?php echo $refJs; ?>)">
                                             <i class="bi bi-trash3"></i>
                                         </button>

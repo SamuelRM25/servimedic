@@ -14,6 +14,7 @@ session_start();
 require_once '../../config/database.php';
 require_once '../../includes/functions.php';
 require_once '../../includes/recibos.php';
+require_once __DIR__ . '/../../includes/permisos.php';
 
 header('Content-Type: application/json');
 
@@ -27,6 +28,7 @@ if (($_SESSION['rol'] ?? '') !== 'Administrador') {
     echo json_encode(['success' => false, 'message' => 'Solo un Administrador puede eliminar compras']);
     exit();
 }
+exigirPermisoEliminar('json');
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     http_response_code(405);
     echo json_encode(['success' => false, 'message' => 'Método no permitido']);

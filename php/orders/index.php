@@ -16,6 +16,7 @@ try {
     $conn = $database->getConnection();
 
     $esAdmin = (($_SESSION['rol'] ?? '') === 'Administrador');
+    $puedeEliminarDocs = $esAdmin && puedeEliminar();
 
     // Recibos de pago (la tabla se crea sola la primera vez)
     $pagadoPorPedido = [];
@@ -1130,7 +1131,7 @@ try {
                                         <i class="bi bi-printer"></i>
                                     </button>
                                     <?php endif; ?>
-                                    <?php if ($esAdmin): ?>
+                                    <?php if ($puedeEliminarDocs): ?>
                                     <button class="act-btn act-danger" title="Eliminar definitivamente" onclick="eliminarDocumento(<?php echo (int)$p['id_pedido']; ?>)">
                                         <i class="bi bi-trash"></i>
                                     </button>
@@ -1262,7 +1263,7 @@ try {
                                     <button class="act-btn act-info" title="Registrar/editar guía" onclick="openGuiaEditModal(<?php echo (int)$p['id_pedido']; ?>)">
                                         <i class="bi bi-pencil-square"></i>
                                     </button>
-                                    <?php if ($esAdmin): ?>
+                                    <?php if ($puedeEliminarDocs): ?>
                                     <button class="act-btn act-danger" title="Eliminar definitivamente" onclick="eliminarDocumento(<?php echo (int)$p['id_pedido']; ?>)">
                                         <i class="bi bi-trash"></i>
                                     </button>
@@ -1320,7 +1321,7 @@ try {
                                         <i class="bi bi-file-earmark-pdf"></i>
                                     </button>
                                     <?php endif; ?>
-                                    <?php if ($esAdmin): ?>
+                                    <?php if ($puedeEliminarDocs): ?>
                                     <button class="act-btn act-danger" title="Eliminar definitivamente" onclick="eliminarDocumento(<?php echo (int)$p['id_pedido']; ?>)">
                                         <i class="bi bi-trash"></i>
                                     </button>
