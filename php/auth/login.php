@@ -8,6 +8,7 @@ error_reporting(E_ALL);
 session_start();
 require_once '../../config/database.php';
 require_once '../../includes/functions.php';
+if (is_file(__DIR__ . '/../../includes/auditoria.php')) require_once __DIR__ . '/../../includes/auditoria.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $database = new Database();
@@ -28,10 +29,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $_SESSION['apellido'] = $user['apellido'];
         $_SESSION['rol'] = $user['rol'];
         $_SESSION['telefono'] = $user['telefono'];
+
+        if (class_exists('Auditoria')) {
+            Auditoria::evento($conn, 'LOGIN', 'Inició sesión como ' . $user['usuario']);
+        }
         
         header("Location: ../dashboard/index.php");
         exit();
     } else {
+        if (class_exists('Auditoria')) {
+            Auditoria::evento($conn, 'LOGIN_FALLIDO',
+                'Intento de inicio de sesión fallido con el usuario "' . mb_substr((string) $usuario, 0, 60) . '"' . ($user ? ' (contraseña incorrecta)' : ' (usuario no existe)'),
+                null,
+                $user ? ['id_usuario' => (int) $user['id'], 'usuario' => trim($user['nombre'] . ' ' . $user['apellido']), 'rol' => $user['rol']] : ['usuario' => mb_substr((string) $usuario, 0, 150)]);
+        }
         header("Location: ../../index.php?error=1");
         exit();
     }

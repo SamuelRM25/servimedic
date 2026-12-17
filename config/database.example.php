@@ -2,6 +2,11 @@
 // config/database.php - Copia este archivo como database.php y llena tus datos reales.
 // NOTA: database.php está en .gitignore y NO debe subirse al repositorio.
 
+// Auditoría: registra automáticamente cada movimiento (includes/auditoria.php)
+if (is_file(__DIR__ . '/../includes/auditoria.php')) {
+    require_once __DIR__ . '/../includes/auditoria.php';
+}
+
 class Database {
     private $host = "HOST_DE_TU_BD";
     private $db_name = "NOMBRE_DE_TU_BD";
@@ -15,7 +20,8 @@ class Database {
             if ($this->conn === null) {
                 $dsn = "mysql:host=" . $this->host . ";port=" . $this->port . ";dbname=" . $this->db_name . ";charset=utf8";
 
-                $this->conn = new PDO(
+                $clase = class_exists('AuditPDO') ? 'AuditPDO' : 'PDO';
+                $this->conn = new $clase(
                     $dsn,
                     $this->username,
                     $this->password,

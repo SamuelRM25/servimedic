@@ -5,6 +5,8 @@ require_once '../../config/database.php';
 try {
     $database = new Database();
     $conn = $database->getConnection();
+    if (session_status() === PHP_SESSION_NONE) @session_start();
+    if (class_exists('Auditoria')) Auditoria::evento($conn, 'EXPORTAR', 'Descargó una copia completa de la base de datos');
 
     $tables = [];
     $stmt = $conn->query("SHOW TABLES");

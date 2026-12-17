@@ -1028,6 +1028,15 @@ try {
                         </a>
                     </li>
                     <?php endif; ?>
+
+                    <?php if ($rol_usuario === 'Administrador'): ?>
+                    <li class="nav-item">
+                        <a href="../auditoria/index.php" class="nav-link">
+                            <i class="bi bi-shield-check"></i>
+                            <span>Auditoría</span>
+                        </a>
+                    </li>
+                    <?php endif; ?>
                 </ul>
             </nav>
 

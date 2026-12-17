@@ -13,6 +13,7 @@ date_default_timezone_set('America/Guatemala');
 try {
     $database = new Database();
     $conn = $database->getConnection();
+    if (class_exists('Auditoria')) Auditoria::evento($conn, 'EXPORTAR', 'Exportó el reporte de inventario (' . ($_GET['tipo'] ?? 'todos') . ')');
     
     // Obtener tipo de reporte y sucursal
     $tipo = $_GET['tipo'] ?? 'todos';
